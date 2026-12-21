@@ -1,0 +1,333 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bookmark,
+  BookmarkCheck,
+  Check,
+  Download,
+  ImageOff,
+  Loader2,
+  Monitor,
+  RefreshCw,
+} from "lucide-react";
+import { formatFileSize, getAspectRatio } from "../lib/presets";
+import type { AppSettings, WallpaperDto } from "../types";
+
+interface MasonryGridProps {
+  items: WallpaperDto[];
+  settings: AppSettings;
+  loading: boolean;
+  loadingMore: boolean;
+  hasMore: boolean;
+  error: string | null;
+  bookmarkedIds: Set<string>;
+  downloadedIds: Set<string>;
+  selectedIds: Set<string>;
+  emptyText?: string;
+  onRetry: () => void;
+  onLoadMore: () => void;
+  onOpen: (wp: WallpaperDto, index: number) => void;
+  onToggleBookmark: (wp: WallpaperDto) => void;
+  onDownload: (wp: WallpaperDto) => void;
+  onQuickApply: (wp: WallpaperDto) => void;
+  onToggleSelect: (wp: WallpaperDto) => void;
+  onClearSelection: () => void;
+  onBatchBookmark: () => void;
+  onBatchDownload: () => void;
+}
+
+function useContainerColumns(
+  ref: React.RefObject<HTMLDivElement | null>,
+  mode: AppSettings["columns"]
+) {
+  const [cols, setCols] = useState(4);
+  useEffect(() => {
+    if (mode !== "auto") {
+      setCols(Number.parseInt(mode, 10) || 4);
+      return;
+    }
+    const el = ref.current;
+    if (!el) return;
+    const calc = (w: number) => {
+      if (w >= 1680) return 6;
+      if (w >= 1320) return 5;
+      if (w >= 960) return 4;
+      if (w >= 640) return 3;
+      return 2;
+    };
+    setCols(calc(el.clientWidth));
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setCols(calc(entry.contentRect.width));
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, mode]);
+  return cols;
+}
+
+export function MasonryGrid({
+  items,
+  settings,
+  loading,
+  loadingMore,
+  hasMore,
+  error,
+  bookmarkedIds,
+  downloadedIds,
+  selectedIds,
+  emptyText = "暂无符合条件的壁纸",
+  onRetry,
+  onLoadMore,
+  onOpen,
+  onToggleBookmark,
+  onDownload,
+  onQuickApply,
+  onToggleSelect,
+  onClearSelection,
+  onBatchBookmark,
+  onBatchDownload,
+}: MasonryGridProps) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const cols = useContainerColumns(wrapRef, settings.columns);
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasMore || loading || loadingMore) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          onLoadMore();
+        }
+      },
+      { rootMargin: "600px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, loading, loadingMore, onLoadMore, items.length]);
+
+  const columns = useMemo(() => {
+    const buckets: { wp: WallpaperDto; idx: number }[][] = Array.from(
+      { length: cols },
+      () => []
+    );
+    const heights = new Array(cols).fill(0);
+    items.forEach((wp, idx) => {
+      let minCol = 0;
+      for (let i = 1; i < cols; i++) {
+        if (heights[i] < heights[minCol]) minCol = i;
+      }
+      buckets[minCol].push({ wp, idx });
+      heights[minCol] += 1 / getAspectRatio(wp);
+    });
+    return buckets;
+  }, [items, cols]);
+
+  if (loading && items.length === 0) {
+    return (
+      <div className="state-center">
+        <Loader2 size={28} className="spin" />
+        <p>正在加载壁纸…</p>
+      </div>
+    );
+  }
+
+  if (error && items.length === 0) {
+    return (
+      <div className="state-center">
+        <p className="error-text">{error}</p>
+        <button className="primary-btn" onClick={onRetry}>
+          <RefreshCw size={15} />
+          <span>重试</span>
+        </button>
+      </div>
+    );
+  }
+
+  if (items.length === 0) {
+    return (
+      <div className="state-center">
+        <ImageOff size={34} className="muted" />
+        <p>{emptyText}</p>
+      </div>
+    );
+  }
+
+  const selectionMode = selectedIds.size > 0;
+
+  return (
+    <div className="masonry-scroll" ref={wrapRef}>
+      {selectionMode && (
+        <div className="selection-bar">
+          <span>已选择 {selectedIds.size} 张</span>
+          <div className="selection-actions">
+            <button className="ghost-btn" onClick={onBatchBookmark}>
+              <Bookmark size={14} />
+              <span>批量收藏</span>
+            </button>
+            <button className="primary-btn" onClick={onBatchDownload}>
+              <Download size={14} />
+              <span>批量下载</span>
+            </button>
+            <button className="ghost-btn" onClick={onClearSelection}>
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="masonry-columns" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+        {columns.map((colItems, cIdx) => (
+          <div className="masonry-col" key={cIdx}>
+            {colItems.map(({ wp, idx }) => (
+              <WallpaperCard
+                key={wp.id}
+                wp={wp}
+                settings={settings}
+                isBookmarked={bookmarkedIds.has(wp.id)}
+                isDownloaded={downloadedIds.has(wp.id)}
+                isSelected={selectedIds.has(wp.id)}
+                selectionMode={selectionMode}
+                onOpen={() => (selectionMode ? onToggleSelect(wp) : onOpen(wp, idx))}
+                onToggleSelect={() => onToggleSelect(wp)}
+                onToggleBookmark={() => onToggleBookmark(wp)}
+                onDownload={() => onDownload(wp)}
+                onQuickApply={() => onQuickApply(wp)}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+
+      <div ref={sentinelRef} className="grid-footer">
+        {loadingMore && (
+          <span className="footer-loading">
+            <Loader2 size={16} className="spin" /> 正在加载更多…
+          </span>
+        )}
+        {error && items.length > 0 && (
+          <button className="ghost-btn" onClick={onRetry}>
+            <RefreshCw size={14} /> 加载失败，点击重试
+          </button>
+        )}
+        {!hasMore && items.length > 0 && !loadingMore && (
+          <span className="muted">已显示全部结果</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface WallpaperCardProps {
+  wp: WallpaperDto;
+  settings: AppSettings;
+  isBookmarked: boolean;
+  isDownloaded: boolean;
+  isSelected: boolean;
+  selectionMode: boolean;
+  onOpen: () => void;
+  onToggleSelect: () => void;
+  onToggleBookmark: () => void;
+  onDownload: () => void;
+  onQuickApply: () => void;
+}
+
+function WallpaperCard({
+  wp,
+  settings,
+  isBookmarked,
+  isDownloaded,
+  isSelected,
+  selectionMode,
+  onOpen,
+  onToggleSelect,
+  onToggleBookmark,
+  onDownload,
+  onQuickApply,
+}: WallpaperCardProps) {
+  const [fallback, setFallback] = useState(false);
+  const src = fallback
+    ? wp.thumbs.large || wp.path
+    : wp.thumbs.original || wp.thumbs.large || wp.path;
+  const ratio = getAspectRatio(wp);
+  const placeholderBg = wp.colors[0] ? `#${wp.colors[0].replace(/^#/, "")}` : undefined;
+  const purityClass =
+    settings.showNsfwBorder && wp.purity === "nsfw"
+      ? "border-nsfw"
+      : settings.showNsfwBorder && wp.purity === "sketchy"
+        ? "border-sketchy"
+        : "";
+
+  return (
+    <article
+      className={`wp-card ${purityClass} ${isSelected ? "selected" : ""}`}
+      style={{ aspectRatio: String(ratio), backgroundColor: placeholderBg }}
+      onClick={onOpen}
+    >
+      <img
+        src={src}
+        alt={wp.id}
+        loading="lazy"
+        decoding="async"
+        onError={() => {
+          if (!fallback && wp.thumbs.large) setFallback(true);
+        }}
+      />
+
+      {(settings.showResolutionBadge || settings.showFileSizeBadge) && (
+        <div className="card-badges">
+          {settings.showResolutionBadge && wp.resolution && (
+            <span className="pill-badge tabular">{wp.resolution}</span>
+          )}
+          {settings.showFileSizeBadge && wp.file_size > 0 && (
+            <span className="pill-badge tabular">{formatFileSize(wp.file_size)}</span>
+          )}
+        </div>
+      )}
+
+      <div className="card-top-right">
+        <button
+          className={`select-btn ${isSelected || selectionMode ? "visible" : ""} ${
+            isSelected ? "checked" : ""
+          }`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSelect();
+          }}
+          title={isSelected ? "取消选择" : "多选"}
+        >
+          {isSelected && <Check size={12} strokeWidth={3} />}
+        </button>
+        {isBookmarked && !selectionMode && (
+          <span className="status-dot bookmark" title="已收藏">
+            <BookmarkCheck size={12} />
+          </span>
+        )}
+        {isDownloaded && !selectionMode && (
+          <span className="status-dot downloaded" title="已下载">
+            <Check size={12} />
+          </span>
+        )}
+      </div>
+
+      {!selectionMode && (
+        <div className="card-hover-bar" onClick={(e) => e.stopPropagation()}>
+          <button onClick={onQuickApply} title="设为壁纸">
+            <Monitor size={14} />
+          </button>
+          <button onClick={onDownload} title="下载原图">
+            <Download size={14} />
+          </button>
+          <button
+            className={isBookmarked ? "active-bookmark" : ""}
+            onClick={onToggleBookmark}
+            title={isBookmarked ? "取消收藏" : "收藏"}
+          >
+            {isBookmarked ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
+          </button>
+        </div>
+      )}
+    </article>
+  );
+}

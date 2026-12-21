@@ -1,61 +1,56 @@
 # WallPure
 
-纯净、轻量、无广告的 **Wallhaven** 非官方 Android 客户端，基于 Kotlin、Jetpack Compose 与 Material 3 从零编写，Release 包体约 **2.18 MB**。
+纯净、轻量、无广告的 **Wallhaven** 非官方双端开源客户端（**Android** + **Windows**），采用 Monorepo 管理并共享核心标签词典与预设数据。
 
-## 主要特性
+## 仓库结构
 
-- **纯净现代 UI**：无广告、无加壳、无追踪；支持浅色 / 深色 / 跟随系统与 Material You 动态取色，沉浸式边到边状态栏与导航栏适配，目标系统 `targetSdk 36`。
-- **原图分块渲染**：统一使用 **Coil 3 + Telephoto** 图片管线。列表优先加载 `thumbs.original` 保持原始比例不模糊裁切，详情页复用列表缓存秒开，放大浏览 4K/8K 原图时按需分块解码避免 OOM。
-- **Wallhaven API v1 深度支持**：
-  - 分类（常规 / 动漫 / 人物）与内容分级（`SFW` / `Sketchy` / `NSFW`）
-  - 过滤 AI 生成图片（`ai_art_filter`）
-  - 服务端长宽比过滤（含一键「仅竖屏」）、最小/精确分辨率与**一键匹配本机分辨率**
-  - 29 色主色调筛选
-  - 在设置中配置 API Key 后即时生效（无需重启），解锁 `NSFW` 与私密收藏夹
-- **高效搜图与批量管理**：内置常用**中文→英文标签离线联想词典**（140 条常用词），支持 `-排除词`、`+必含词`、`@作者`、`type:png`、`like:id` 等高级语法；支持长按多选批量收藏与批量下载。
-- **预览、下载与自动化**：
-  - 详情页左右滑页、幻灯片播放，**模拟锁屏时钟与桌面图标预览**后设为桌面 / 锁屏
-  - 默认通过 `MediaStore` 保存至 `Pictures/WallPure`（Android 10+ 免存储权限），支持 SAF 自定义目录、命名格式与已存在跳过
-  - 基于 `WorkManager` 的定时自动换壁纸（周期、仅 Wi-Fi、书签 / 热门 / 自定义关键词）
-- **网络增强与限流保护**：内置应用内 **HTTP / SOCKS5 代理**、**DoH**（Cloudflare / 阿里 DNS / Google）、连通性检测，以及 `429` 自动节流重试。
+```text
+WallPure/
+├── shared/                  # 双端共享数据（中文联想词典、29 色板、比例与分辨率预设）
+│   ├── tag-dictionary.json
+│   └── wallhaven-presets.json
+├── android/                 # Android 客户端（Kotlin + Jetpack Compose + Material 3，约 2.18 MB）
+├── desktop/                 # Windows 桌面端（Tauri 2 + Rust + React/TS）
+└── .github/workflows/
+    ├── android.yml          # Android 自动测试与打包
+    └── desktop.yml          # Windows 安装包与绿色便携版自动构建
+```
 
-## 环境要求与本地构建
+## Android 客户端 (`android/`)
 
-- JDK 21
-- Android SDK 36 (`compileSdk = 36`, `minSdk = 24`)
+- 无广告、无加壳、无追踪；支持浅色 / 深色 / 跟随系统与 Material You 动态取色，沉浸式边到边适配。
+- **Coil 3 + Telephoto** 单一渲染管线：列表采用原始比例缩略图，详情页分块解码 4K/8K 原图缩放。
+- 完整对接 Wallhaven API v1：分类、`SFW` / `Sketchy` / `NSFW`、过滤 AI 生成图、长宽比与本机分辨率一键匹配、29 色主色调筛选。
+- 支持中文联想词典、高级搜索语法、长按多选批量收藏/下载、锁屏/桌面实时预览、`MediaStore` / SAF 保存、应用内 HTTP/SOCKS5 代理 + DoH、`WorkManager` 定时自动换壁纸。
+
+构建要求：JDK 21 + Android SDK 36 (`compileSdk = 36`, `minSdk = 24`)。
 
 ```bash
+cd android
 ./gradlew testDebugUnitTest assembleRelease
 ```
 
-输出 APK 位于：`app/build/outputs/apk/release/app-release.apk`。
+Release 签名密钥不提交至仓库。本地如需正式签名，请在 `android/keystore.properties` 配置 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`（或使用对应环境变量 `WALLPURE_STORE_FILE` 等）。未配置时自动回退 debug 签名；GitHub Actions 仅在配置 `KEYSTORE_BASE64` 等 Secrets 后才将正式签名 APK 附加至 Release。
 
-### Release 签名配置
+## Windows 桌面端 (`desktop/`)
 
-仓库不包含任何签名密钥或密码。未配置正式签名时，`assembleRelease` 会自动回退为 debug 签名。
+- **Tauri 2 (Rust + React/TS)**：复用系统 WebView2，轻量常驻低占用。
+- **多显示器独立壁纸**（Win32 `IDesktopWallpaper` COM 接口）：可视化多屏布局，支持单屏独立设置、全部屏幕统一应用与跨屏拼接（填充 / 适应 / 居中 / 跨屏）。
+- **桌面键盘流工作台**：左侧可折叠筛选栏、响应式 2–6 列瀑布流、全屏灯箱预览（`←/→` 切图、滚轮缩放、`W` 设壁纸、`D` 下载、`S` 收藏、`I` 详情、`Space` 隐藏工具栏）。
+- **系统托盘与自动轮换**：关闭窗口最小化到托盘、开机自启、定时自动更换壁纸（热门榜 / 本地书签 / 自定义关键词）。
+- **网络增强**：默认自动读取 Windows 系统代理，支持手动 HTTP/SOCKS5 覆盖与连通性测试，内置 `429` 自动节流重试。
+- **与 Android 互通**：共用 `shared/` 词典与预设，本地书签 JSON 格式与安卓端完全兼容。
 
-如需使用正式密钥签名，请在项目根目录创建被 `.gitignore` 忽略的 `keystore.properties`：
+构建要求：Node.js 22+、Rust stable（Windows 推荐 MSVC + WebView2）。
 
-```properties
-storeFile=app/your-release.jks
-storePassword=your_store_password
-keyAlias=your_key_alias
-keyPassword=your_key_password
+```bash
+cd desktop
+npm install
+npm test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+npx tauri build
 ```
-
-或通过环境变量传入：
-
-- `WALLPURE_STORE_FILE`
-- `WALLPURE_STORE_PASSWORD`
-- `WALLPURE_KEY_ALIAS`
-- `WALLPURE_KEY_PASSWORD`
-
-在 GitHub Actions 中若需自动签名发布，可在仓库 **Settings → Secrets and variables → Actions** 配置：
-
-- `KEYSTORE_BASE64`（密钥文件 Base64 编码）
-- `WALLPURE_STORE_PASSWORD`
-- `WALLPURE_KEY_ALIAS`
-- `WALLPURE_KEY_PASSWORD`
 
 ## 免责声明
 

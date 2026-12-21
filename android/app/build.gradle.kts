@@ -34,9 +34,24 @@ val hasReleaseSigning = releaseStoreFile != null &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
+val sharedResourcesDir = layout.buildDirectory.dir("generated/shared-resources")
+
+val copySharedData by tasks.registering(Copy::class) {
+    from(rootProject.file("../shared")) {
+        include("*.json")
+    }
+    into(sharedResourcesDir)
+}
+
 android {
     namespace = "com.wallpure.app"
     compileSdk = 36
+
+    sourceSets {
+        getByName("main") {
+            resources.directories.add(sharedResourcesDir.get().asFile.absolutePath)
+        }
+    }
 
     defaultConfig {
         applicationId = "com.wallpure.app"
@@ -104,6 +119,14 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+}
+
+tasks.named("preBuild") {
+    dependsOn(copySharedData)
+}
+
+tasks.matching { it.name.contains("JavaRes") }.configureEach {
+    dependsOn(copySharedData)
 }
 
 dependencies {

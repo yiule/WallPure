@@ -1,0 +1,419 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "./lib/tauri";
+import { countActiveFilters, defaultFilter } from "./lib/presets";
+import { translateIfExact } from "./lib/tagDictionary";
+import { TitleBar, type ActiveView } from "./components/TitleBar";
+import { FilterSidebar } from "./components/FilterSidebar";
+import { MasonryGrid } from "./components/MasonryGrid";
+import { LightboxModal } from "./components/LightboxModal";
+import { MonitorApplyPopover } from "./components/MonitorApplyPopover";
+import { LibraryView } from "./components/LibraryView";
+import { SettingsView } from "./components/SettingsView";
+import type {
+  AppSettings,
+  BookmarkEntry,
+  DownloadRecord,
+  FitMode,
+  FollowedUser,
+  MonitorInfo,
+  SearchFilter,
+  TopRange,
+  WallpaperDto,
+  WallpaperSorting,
+} from "./types";
+
+const DEFAULT_SETTINGS: AppSettings = {
+  apiKey: "",
+  themeMode: "dark",
+  columns: "auto",
+  showResolutionBadge: false,
+  showFileSizeBadge: false,
+  showNsfwBorder: true,
+  aiArtFilterDefault: false,
+  downloadDir: "",
+  filenamePattern: "id",
+  skipIfExists: true,
+  proxyMode: "system",
+  proxyType: "http",
+  proxyHost: "",
+  proxyPort: 7890,
+  closeToTray: true,
+  launchAtStartup: false,
+  autoWallpaperEnabled: false,
+  autoWallpaperIntervalMinutes: 60,
+  autoWallpaperSource: "toplist",
+  autoWallpaperQuery: "",
+  autoWallpaperMonitorId: null,
+  autoWallpaperFitMode: "fill",
+  autoWallpaperPaused: false,
+};
+
+export function App() {
+  const [ready, setReady] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [defaultDownloadDir, setDefaultDownloadDir] = useState("");
+  const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [view, setView] = useState<ActiveView>("explore");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  const [queryInput, setQueryInput] = useState("");
+  const [filter, setFilter] = useState<SearchFilter>(() => defaultFilter(false));
+  const [items, setItems] = useState<WallpaperDto[]>([]);
+  const [page, setPage] = useState(1);
+  const [lastPage, setLastPage] = useState(1);
+  const [seed, setSeed] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
+  const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  const [followedUsers, setFollowedUsers] = useState<FollowedUser[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
+  const [lightboxState, setLightboxState] = useState<{
+    list: WallpaperDto[];
+    index: number;
+  } | null>(null);
+  const [applyTarget, setApplyTarget] = useState<WallpaperDto | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | null>(null);
+  const fetchSeq = useRef(0);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  // Theme sync
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const dark =
+        settings.themeMode === "dark" || (settings.themeMode === "system" && mq.matches);
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [settings.themeMode]);
+
+  // Initial load from Rust backend
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      api.getSettings(),
+      api.getDefaultDownloadDir(),
+      api.listMonitors(),
+      api.getBookmarks(),
+      api.getDownloads(),
+      api.getSearchHistory(),
+      api.getFollowedUsers(),
+    ])
+      .then(([s, defDir, mons, bms, dls, hist, users]) => {
+        if (!active) return;
+        setSettings(s);
+        setDefaultDownloadDir(defDir);
+        setMonitors(mons);
+        setBookmarks(bms);
+        setDownloads(dls);
+        setSearchHistory(hist);
+        setFollowedUsers(users);
+        setFilter(defaultFilter(s.aiArtFilterDefault));
+        setReady(true);
+      })
+      .catch((e) => {
+        if (!active) return;
+        setError(`初始化失败：${String(e)}`);
+        setReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadExplorePage = useCallback(
+    async (nextPage: number, f: SearchFilter, activeSeed: string | null) => {
+      const seq = ++fetchSeq.current;
+      if (nextPage === 1) {
+        setLoading(true);
+        setError(null);
+      } else {
+        setLoadingMore(true);
+      }
+      try {
+        const res = await api.searchWallpapers(f, nextPage, nextPage === 1 ? null : activeSeed);
+        if (seq !== fetchSeq.current) return;
+        setItems((prev) => (nextPage === 1 ? res.data : [...prev, ...res.data]));
+        setPage(res.meta.current_page);
+        setLastPage(res.meta.last_page);
+        if (res.meta.seed) setSeed(res.meta.seed);
+      } catch (e) {
+        if (seq !== fetchSeq.current) return;
+        setError(String(e));
+      } finally {
+        if (seq === fetchSeq.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Trigger search whenever filter changes after init
+  useEffect(() => {
+    if (!ready) return;
+    setSelectedIds(new Set());
+    void loadExplorePage(1, filter, null);
+  }, [ready, filter, loadExplorePage]);
+
+  const bookmarkedIds = useMemo(
+    () => new Set(bookmarks.map((b) => b.wallpaper.id)),
+    [bookmarks]
+  );
+  const downloadedIds = useMemo(() => new Set(downloads.map((d) => d.id)), [downloads]);
+  const hasApiKey = settings.apiKey.trim().length > 0;
+  const activeFilters = useMemo(() => countActiveFilters(filter), [filter]);
+
+  const refreshBookmarks = useCallback(async () => {
+    setBookmarks(await api.getBookmarks());
+  }, []);
+
+  const refreshDownloads = useCallback(async () => {
+    setDownloads(await api.getDownloads());
+  }, []);
+
+  const handleSaveSettings = useCallback(
+    async (next: AppSettings) => {
+      const saved = await api.saveSettings(next);
+      setSettings(saved);
+    },
+    []
+  );
+
+  const handleSubmitSearch = useCallback(
+    (raw?: string) => {
+      const input = (raw ?? queryInput).trim();
+      const translated = translateIfExact(input);
+      const effective = translated ?? input;
+      setQueryInput(effective);
+      setView("explore");
+      setFilter((prev) => ({
+        ...prev,
+        query: effective,
+        sorting: effective ? "relevance" : prev.sorting === "relevance" ? "toplist" : prev.sorting,
+      }));
+      if (effective) {
+        void api.addSearchHistory(effective).then(setSearchHistory);
+      }
+    },
+    [queryInput]
+  );
+
+  const handleToggleBookmark = useCallback(
+    async (wp: WallpaperDto) => {
+      const saved = await api.toggleBookmark(wp, "默认");
+      await refreshBookmarks();
+      showToast(saved ? "已加入本地书签" : "已从书签移除");
+    },
+    [refreshBookmarks, showToast]
+  );
+
+  const handleDownload = useCallback(
+    async (wp: WallpaperDto) => {
+      try {
+        const res = await api.downloadWallpaper(wp);
+        await refreshDownloads();
+        showToast(res.skipped ? `已存在，跳过 ${res.fileName}` : `已下载 ${res.fileName}`);
+      } catch (e) {
+        showToast(`下载失败：${String(e)}`);
+      }
+    },
+    [refreshDownloads, showToast]
+  );
+
+  const handleApplyWallpaper = useCallback(
+    async (wp: WallpaperDto, monitorId: string | null, fitMode: FitMode) => {
+      try {
+        const fileName = await api.applyWallpaper(wp, monitorId, fitMode);
+        await refreshDownloads();
+        showToast(`已设为桌面壁纸：${fileName}`);
+      } catch (e) {
+        showToast(`设置壁纸失败：${String(e)}`);
+      }
+    },
+    [refreshDownloads, showToast]
+  );
+
+  const handleToggleSelect = useCallback((wp: WallpaperDto) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(wp.id)) next.delete(wp.id);
+      else next.add(wp.id);
+      return next;
+    });
+  }, []);
+
+  const handleBatchBookmark = useCallback(async () => {
+    const selected = items.filter((w) => selectedIds.has(w.id));
+    if (selected.length === 0) return;
+    const added = await api.addBookmarks(selected, "默认");
+    setSelectedIds(new Set());
+    await refreshBookmarks();
+    showToast(`已收藏 ${added} 张新壁纸`);
+  }, [items, selectedIds, refreshBookmarks, showToast]);
+
+  const handleBatchDownload = useCallback(async () => {
+    const selected = items.filter((w) => selectedIds.has(w.id));
+    setSelectedIds(new Set());
+    if (selected.length === 0) return;
+    showToast(`开始批量下载 ${selected.length} 张壁纸…`);
+    let ok = 0;
+    for (const wp of selected) {
+      try {
+        await api.downloadWallpaper(wp);
+        ok++;
+      } catch {
+        // continue remaining downloads
+      }
+    }
+    await refreshDownloads();
+    showToast(`批量下载完成：${ok} / ${selected.length}`);
+  }, [items, selectedIds, refreshDownloads, showToast]);
+
+  return (
+    <div className="app-shell">
+      <TitleBar
+        view={view}
+        onViewChange={setView}
+        query={queryInput}
+        onQueryChange={setQueryInput}
+        onSubmitSearch={handleSubmitSearch}
+        filter={filter}
+        onSortingChange={(sorting: WallpaperSorting) =>
+          setFilter((prev) => ({ ...prev, sorting }))
+        }
+        onTopRangeChange={(topRange: TopRange) =>
+          setFilter((prev) => ({ ...prev, topRange }))
+        }
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        activeFilterCount={activeFilters}
+        monitors={monitors}
+        onMatchMonitor={(res) => {
+          setView("explore");
+          setFilter((prev) => ({
+            ...prev,
+            atleast: prev.atleast === res ? "" : res,
+            resolutions: "",
+          }));
+        }}
+        searchHistory={searchHistory}
+        onRemoveHistory={async (q) => setSearchHistory(await api.removeSearchHistory(q))}
+      />
+
+      <main className="app-body">
+        {view === "explore" && (
+          <div className="explore-layout">
+            <FilterSidebar
+              open={sidebarOpen}
+              filter={filter}
+              hasApiKey={hasApiKey}
+              monitors={monitors}
+              onChange={setFilter}
+              onReset={() => {
+                setQueryInput("");
+                setFilter(defaultFilter(settings.aiArtFilterDefault));
+              }}
+            />
+            <MasonryGrid
+              items={items}
+              settings={settings}
+              loading={loading}
+              loadingMore={loadingMore}
+              hasMore={page < lastPage}
+              error={error}
+              bookmarkedIds={bookmarkedIds}
+              downloadedIds={downloadedIds}
+              selectedIds={selectedIds}
+              onRetry={() => void loadExplorePage(items.length === 0 ? 1 : page + 1, filter, seed)}
+              onLoadMore={() => void loadExplorePage(page + 1, filter, seed)}
+              onOpen={(_, idx) => setLightboxState({ list: items, index: idx })}
+              onToggleBookmark={handleToggleBookmark}
+              onDownload={handleDownload}
+              onQuickApply={(wp) => setApplyTarget(wp)}
+              onToggleSelect={handleToggleSelect}
+              onClearSelection={() => setSelectedIds(new Set())}
+              onBatchBookmark={handleBatchBookmark}
+              onBatchDownload={handleBatchDownload}
+            />
+          </div>
+        )}
+
+        {view === "library" && (
+          <LibraryView
+            settings={settings}
+            bookmarks={bookmarks}
+            downloads={downloads}
+            followedUsers={followedUsers}
+            bookmarkedIds={bookmarkedIds}
+            downloadedIds={downloadedIds}
+            onOpenLightbox={(list, idx) => setLightboxState({ list, index: idx })}
+            onToggleBookmark={handleToggleBookmark}
+            onDownload={handleDownload}
+            onQuickApply={(wp) => setApplyTarget(wp)}
+            onRefreshBookmarks={refreshBookmarks}
+            onFollowedChange={setFollowedUsers}
+            onToast={showToast}
+          />
+        )}
+
+        {view === "settings" && (
+          <SettingsView
+            settings={settings}
+            defaultDownloadDir={defaultDownloadDir}
+            monitors={monitors}
+            onSave={handleSaveSettings}
+            onToast={showToast}
+          />
+        )}
+      </main>
+
+      {lightboxState && (
+        <LightboxModal
+          items={lightboxState.list}
+          index={lightboxState.index}
+          bookmarkedIds={bookmarkedIds}
+          downloadedIds={downloadedIds}
+          onIndexChange={(idx) =>
+            setLightboxState((prev) => (prev ? { ...prev, index: idx } : null))
+          }
+          onClose={() => setLightboxState(null)}
+          onToggleBookmark={handleToggleBookmark}
+          onDownload={handleDownload}
+          onOpenApply={(wp) => setApplyTarget(wp)}
+          onSearchTag={(q) => handleSubmitSearch(q)}
+          onSearchColor={(hex) => {
+            setView("explore");
+            setFilter((prev) => ({ ...prev, colorHex: hex.replace(/^#/, ""), sorting: "toplist" }));
+          }}
+        />
+      )}
+
+      {applyTarget && (
+        <MonitorApplyPopover
+          wallpaper={applyTarget}
+          monitors={monitors}
+          defaultFitMode={settings.autoWallpaperFitMode}
+          onApply={(monitorId, fitMode) => handleApplyWallpaper(applyTarget, monitorId, fitMode)}
+          onClose={() => setApplyTarget(null)}
+        />
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}

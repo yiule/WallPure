@@ -14,6 +14,7 @@
 -keep,includedescriptorclasses class com.wallpure.app.data.local.BookmarkEntry { *; }
 -keep,includedescriptorclasses class com.wallpure.app.data.local.BookmarkEntry$* { *; }
 -keep,includedescriptorclasses class com.wallpure.app.data.local.BookmarkEntry$$serializer { *; }
+-keep,includedescriptorclasses class com.wallpure.app.util.TagSuggestion** { *; }
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
 }

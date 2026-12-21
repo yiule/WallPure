@@ -3,6 +3,9 @@
 *.aar
 *.ap_
 *.aab
+*.exe
+*.msi
+*.zip
 
 # Files for the ART/Dalvik VM
 *.dex
@@ -12,7 +15,12 @@
 
 # Generated files
 build/
-app/build/
+android/build/
+android/app/build/
+desktop/dist/
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
 bin/
 gen/
 out/
@@ -21,22 +29,27 @@ release/
 # Gradle / Kotlin caches
 .gradle/
 .kotlin/
+android/.gradle/
+android/.kotlin/
 gradle-app.setting
-!gradle/wrapper/gradle-wrapper.jar
-!gradlew
-!gradlew.bat
+!android/gradle/wrapper/gradle-wrapper.jar
+!android/gradlew
+!android/gradlew.bat
 
 # Local configuration & secrets (NEVER commit)
 local.properties
+android/local.properties
 keystore.properties
+android/keystore.properties
 *.jks
 *.keystore
 *.p12
 *.pepk
 
-# Android Studio / IntelliJ
+# Android Studio / IntelliJ / VS Code
 *.iml
 .idea/
+android/.idea/
 .cxx/
 .externalNativeBuild/
 .navigation/
