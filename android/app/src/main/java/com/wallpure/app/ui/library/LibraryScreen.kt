@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -91,6 +94,7 @@ fun LibraryScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var tabIndex by remember { mutableIntStateOf(0) }
     var bookmarkSearch by remember { mutableStateOf("") }
     var selectedFolder by remember { mutableStateOf("全部") }
@@ -161,7 +165,8 @@ fun LibraryScreen(
                             is DownloadResult.Failure -> onMessage("下载失败：${res.message}")
                         }
                     }
-                }
+                },
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = navBarBottom + 84.dp)
             )
         }
         return
@@ -288,7 +293,7 @@ fun LibraryScreen(
                     }
                 },
                 emptyText = "还没有本地书签，在浏览或详情页点击收藏按钮添加",
-                contentPadding = PaddingValues(8.dp)
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = navBarBottom + 84.dp)
             )
         } else {
             // Online Wallhaven collections tab
@@ -324,7 +329,10 @@ fun LibraryScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = navBarBottom + 84.dp)
+                ) {
                     items(followedUsers, key = { it.username }) { user ->
                         val cols = collectionsMap[user.username]
                         Card(modifier = Modifier.fillMaxWidth()) {

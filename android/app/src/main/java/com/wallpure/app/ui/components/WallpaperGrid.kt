@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,6 +43,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +59,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.LoadState
@@ -79,7 +84,11 @@ fun PagedWallpaperGrid(
     onQuickDownload: (WallpaperDto) -> Unit,
     modifier: Modifier = Modifier,
     emptyText: String = "暂无符合条件的壁纸",
-    contentPadding: PaddingValues = PaddingValues(8.dp)
+    contentPadding: PaddingValues = PaddingValues(8.dp),
+    gridState: LazyStaggeredGridState = rememberLazyStaggeredGridState(),
+    itemSpacing: Dp = 8.dp,
+    cardCornerRadius: Dp = 10.dp,
+    refreshIndicatorTopOffset: Dp = 0.dp
 ) {
     val configuration = LocalConfiguration.current
     val columns = if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
@@ -89,11 +98,22 @@ fun PagedWallpaperGrid(
     }
     val isRefreshing = items.loadState.refresh is LoadState.Loading && items.itemCount > 0
     val isSelectionMode = selectedIds.isNotEmpty()
+    val pullRefreshState = rememberPullToRefreshState()
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = { items.refresh() },
-        modifier = modifier.fillMaxSize()
+        state = pullRefreshState,
+        modifier = modifier.fillMaxSize(),
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullRefreshState,
+                isRefreshing = isRefreshing,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = refreshIndicatorTopOffset)
+            )
+        }
     ) {
         when (val refreshState = items.loadState.refresh) {
             is LoadState.Loading if items.itemCount == 0 -> {
@@ -117,10 +137,11 @@ fun PagedWallpaperGrid(
             else -> {
                 LazyVerticalStaggeredGrid(
                     columns = StaggeredGridCells.Fixed(columns),
+                    state = gridState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = contentPadding,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalItemSpacing = 8.dp
+                    horizontalArrangement = Arrangement.spacedBy(itemSpacing),
+                    verticalItemSpacing = itemSpacing
                 ) {
                     items(
                         count = items.itemCount,
@@ -135,6 +156,7 @@ fun PagedWallpaperGrid(
                                 isBookmarked = wp.id in bookmarkedIds,
                                 isSelected = wp.id in selectedIds,
                                 isSelectionMode = isSelectionMode,
+                                cornerRadius = cardCornerRadius,
                                 onClick = {
                                     if (isSelectionMode) {
                                         onWallpaperLongClick(wp)
@@ -277,9 +299,10 @@ fun WallpaperCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onQuickDownload: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 10.dp
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(cornerRadius)
     val purityBorderColor = when {
         !settings.showNsfwBorder -> Color.Transparent
         wallpaper.purity.equals("nsfw", ignoreCase = true) -> Color(0xFFEF4444)

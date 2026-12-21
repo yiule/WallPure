@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -81,6 +84,7 @@ fun SearchScreen(
     val results = viewModel.results.collectAsLazyPagingItems()
     val scope = rememberCoroutineScope()
 
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var showFilterSheet by remember { mutableStateOf(false) }
     val suggestions = remember(queryInput) { ChineseTagDictionary.suggest(queryInput) }
 
@@ -337,7 +341,7 @@ fun SearchScreen(
                     }
                 },
                 emptyText = "未找到匹配壁纸，尝试中文联想词或放宽筛选条件",
-                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 16.dp)
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = navBarBottom + 84.dp)
             )
         }
     }

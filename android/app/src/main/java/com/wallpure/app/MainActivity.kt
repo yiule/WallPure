@@ -3,27 +3,44 @@ package com.wallpure.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
-import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,9 +50,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -62,9 +88,10 @@ import kotlinx.coroutines.launch
 private enum class TopTab(val route: String, val label: String, val icon: ImageVector) {
     EXPLORE("explore", "探索", Icons.Rounded.Explore),
     SEARCH("search", "搜索", Icons.Rounded.Search),
-    LIBRARY("library", "收藏", Icons.Rounded.Bookmark),
-    SETTINGS("settings", "设置", Icons.Rounded.Settings)
+    LIBRARY("library", "收藏", Icons.Rounded.Bookmark)
 }
+
+private val PillEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 class MainActivity : ComponentActivity() {
 
@@ -166,35 +193,24 @@ private fun WallPureRoot(
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = TopTab.entries.any { it.route == currentRoute }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            if (showBottomBar) {
-                NavigationBar {
-                    TopTab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentRoute == tab.route,
-                            onClick = {
-                                navController.navigate(tab.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) }
-                        )
-                    }
-                }
-            }
+    var exploreBarsVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != TopTab.EXPLORE.route) {
+            exploreBarsVisible = true
         }
-    ) { innerPadding ->
+    }
+
+    val pillVisible = if (currentRoute == TopTab.EXPLORE.route) exploreBarsVisible else true
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
         NavHost(
             navController = navController,
             startDestination = TopTab.EXPLORE.route,
-            modifier = if (showBottomBar) Modifier.padding(bottom = innerPadding.calculateBottomPadding()) else Modifier
+            modifier = Modifier.fillMaxSize()
         ) {
             composable(TopTab.EXPLORE.route) {
                 ExploreScreen(
@@ -204,6 +220,12 @@ private fun WallPureRoot(
                         container.detailSessionStore.open(list, index)
                         navController.navigate("detail")
                     },
+                    onOpenSettings = {
+                        navController.navigate("settings") {
+                            launchSingleTop = true
+                        }
+                    },
+                    onBarsVisibilityChange = { exploreBarsVisible = it },
                     onMessage = showMessage
                 )
             }
@@ -229,9 +251,10 @@ private fun WallPureRoot(
                     onMessage = showMessage
                 )
             }
-            composable(TopTab.SETTINGS.route) {
+            composable("settings") {
                 SettingsScreen(
                     container = container,
+                    onBack = { navController.popBackStack() },
                     onMessage = showMessage
                 )
             }
@@ -268,6 +291,132 @@ private fun WallPureRoot(
                     },
                     onMessage = showMessage
                 )
+            }
+        }
+
+        if (showBottomBar) {
+            FloatingBottomNavPill(
+                currentRoute = currentRoute,
+                visible = pillVisible,
+                onSelect = { tab ->
+                    navController.navigate(tab.route) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(bottom = 14.dp)
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(bottom = if (showBottomBar && pillVisible) 78.dp else 16.dp)
+        )
+    }
+}
+
+@Composable
+private fun FloatingBottomNavPill(
+    currentRoute: String?,
+    visible: Boolean,
+    onSelect: (TopTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val slideDistancePx = remember(density) { with(density) { 88.dp.toPx() } }
+    val hideProgress by animateFloatAsState(
+        targetValue = if (visible) 0f else 1f,
+        animationSpec = tween(durationMillis = 230, easing = PillEaseOut),
+        label = "floatingPillHide"
+    )
+    if (hideProgress >= 0.99f && !visible) return
+
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val pillBg = if (isDark) {
+        Color(0xFF141418).copy(alpha = 0.86f)
+    } else {
+        Color.White.copy(alpha = 0.92f)
+    }
+    val borderColor = if (isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color.Black.copy(alpha = 0.10f)
+    }
+    val selectedBg = if (isDark) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val selectedTint = if (isDark) {
+        Color.White
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val unselectedTint = if (isDark) {
+        Color(0xFF9E9EA6)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = pillBg,
+        shadowElevation = 10.dp,
+        modifier = modifier
+            .graphicsLayer {
+                translationY = hideProgress * slideDistancePx
+                alpha = (1f - hideProgress).coerceIn(0f, 1f)
+            }
+            .height(56.dp)
+            .border(0.75.dp, borderColor, CircleShape)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            TopTab.entries.forEach { tab ->
+                val selected = currentRoute == tab.route
+                Row(
+                    modifier = Modifier
+                        .height(44.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) selectedBg else Color.Transparent)
+                        .clickable(
+                            enabled = visible,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelect(tab) }
+                        .padding(horizontal = if (selected) 16.dp else 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = tab.label,
+                        tint = if (selected) selectedTint else unselectedTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    if (selected) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = tab.label,
+                            color = selectedTint,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }

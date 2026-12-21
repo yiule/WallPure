@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -84,6 +85,7 @@ import java.io.File
 @Composable
 fun SettingsScreen(
     container: AppContainer,
+    onBack: () -> Unit,
     onMessage: (String) -> Unit
 ) {
     val settings by container.settingsRepository.settingsFlow.collectAsState()
@@ -123,7 +125,14 @@ fun SettingsScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TopAppBar(title = { Text("设置", fontWeight = FontWeight.Bold) })
+        TopAppBar(
+            title = { Text("设置", fontWeight = FontWeight.Bold) },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                }
+            }
+        )
 
         Column(
             modifier = Modifier
