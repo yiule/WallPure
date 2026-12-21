@@ -431,4 +431,55 @@ mod tests {
         assert_eq!(parsed[0].wallpaper.file_extension(), "png");
         assert_eq!(parsed[0].folder, "桌面");
     }
+
+    #[test]
+    fn authenticated_search_response_with_string_per_page_and_nulls_decodes() {
+        let raw = r#"{
+          "data": [
+            {
+              "id": "ab12cd",
+              "url": "https://wallhaven.cc/w/ab12cd",
+              "short_url": "https://whvn.cc/ab12cd",
+              "uploader": { "username": "alice", "group": "User", "avatar": [] },
+              "views": 1200,
+              "favorites": 340,
+              "source": null,
+              "purity": "nsfw",
+              "category": "anime",
+              "dimension_x": 3840,
+              "dimension_y": 2160,
+              "resolution": "3840x2160",
+              "ratio": 1.78,
+              "file_size": 5200000,
+              "file_type": "image/jpeg",
+              "created_at": "2026-12-01 12:00:00",
+              "colors": null,
+              "path": "https://w.wallhaven.cc/full/ab/wallhaven-ab12cd.jpg",
+              "thumbs": { "large": "lg.jpg", "original": "orig.jpg", "small": "sm.jpg" },
+              "tags": [
+                { "id": 1, "name": "anime", "alias": null, "category_id": 1, "category": "Anime", "purity": "sfw", "created_at": "2020-01-01" }
+              ]
+            }
+          ],
+          "meta": {
+            "current_page": "1",
+            "last_page": 100,
+            "per_page": "24",
+            "total": 2400,
+            "query": { "id": 42, "tag": "anime" },
+            "seed": null
+          }
+        }"#;
+        let parsed: SearchResponseDto = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.meta.per_page, 24);
+        assert_eq!(parsed.meta.current_page, 1);
+        assert_eq!(parsed.meta.last_page, 100);
+        assert_eq!(parsed.data.len(), 1);
+        assert_eq!(parsed.data[0].id, "ab12cd");
+        assert_eq!(parsed.data[0].source, "");
+        assert_eq!(parsed.data[0].ratio, "1.78");
+        assert!(parsed.data[0].colors.is_empty());
+        assert!(parsed.data[0].uploader.as_ref().unwrap().avatar.is_empty());
+        assert_eq!(parsed.data[0].tags[0].alias, "");
+    }
 }

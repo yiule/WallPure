@@ -1,9 +1,125 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
+
+fn parse_u64_value(v: Value, default: u64) -> u64 {
+    match v {
+        Value::Number(n) => n
+            .as_u64()
+            .or_else(|| n.as_i64().filter(|i| *i >= 0).map(|i| i as u64))
+            .or_else(|| n.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))
+            .unwrap_or(default),
+        Value::String(s) => s
+            .trim()
+            .parse::<u64>()
+            .or_else(|_| s.trim().parse::<f64>().map(|f| f.max(0.0) as u64))
+            .unwrap_or(default),
+        _ => default,
+    }
+}
+
+fn parse_i64_value(v: Value, default: i64) -> i64 {
+    match v {
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_u64().map(|u| u as i64))
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .unwrap_or(default),
+        Value::String(s) => s
+            .trim()
+            .parse::<i64>()
+            .or_else(|_| s.trim().parse::<f64>().map(|f| f as i64))
+            .unwrap_or(default),
+        _ => default,
+    }
+}
+
+fn parse_string_value(v: Value, default: &str) -> String {
+    match v {
+        Value::String(s) => s,
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => default.to_string(),
+    }
+}
+
+fn de_u32_default_one<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    Ok(parse_u64_value(v, 1) as u32)
+}
+
+fn de_u32_default_24<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    Ok(parse_u64_value(v, 24) as u32)
+}
+
+fn de_u32_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    Ok(parse_u64_value(v, 0) as u32)
+}
+
+fn de_u64_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    Ok(parse_u64_value(v, 0))
+}
+
+fn de_i64_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    Ok(parse_i64_value(v, 0))
+}
+
+fn de_i32_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    Ok(parse_i64_value(v, 0) as i32)
+}
+
+fn de_string_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    Ok(parse_string_value(v, ""))
+}
+
+fn de_string_or_purity<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    let s = parse_string_value(v, "sfw");
+    Ok(if s.is_empty() { "sfw".to_string() } else { s })
+}
+
+fn de_string_or_category<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    let s = parse_string_value(v, "general");
+    Ok(if s.is_empty() { "general".to_string() } else { s })
+}
+
+fn de_string_or_ratio<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    let s = parse_string_value(v, "1.0");
+    Ok(if s.is_empty() { "1.0".to_string() } else { s })
+}
+
+fn de_string_or_file_type<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    let s = parse_string_value(v, "image/jpeg");
+    Ok(if s.is_empty() { "image/jpeg".to_string() } else { s })
+}
+
+fn de_vec_lenient<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+    Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
+}
+
+fn de_map_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<String, String>, D::Error> {
+    let v = Option::<Value>::deserialize(d)?.unwrap_or(Value::Null);
+    match v {
+        Value::Object(map) => Ok(map
+            .into_iter()
+            .map(|(k, val)| (k, parse_string_value(val, "")))
+            .collect()),
+        _ => Ok(HashMap::new()),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResponseDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_lenient")]
     pub data: Vec<WallpaperDto>,
     #[serde(default)]
     pub meta: SearchMetaDto,
@@ -16,13 +132,13 @@ pub struct WallpaperDetailResponseDto {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SearchMetaDto {
-    #[serde(default = "default_page_one")]
+    #[serde(default = "default_page_one", deserialize_with = "de_u32_default_one")]
     pub current_page: u32,
-    #[serde(default = "default_page_one")]
+    #[serde(default = "default_page_one", deserialize_with = "de_u32_default_one")]
     pub last_page: u32,
-    #[serde(default = "default_per_page")]
+    #[serde(default = "default_per_page", deserialize_with = "de_u32_default_24")]
     pub per_page: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_u64_lenient")]
     pub total: u64,
     #[serde(default)]
     pub query: Option<Value>,
@@ -39,39 +155,39 @@ fn default_per_page() -> u32 {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ThumbsDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub large: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub original: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub small: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UploaderDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub username: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub group: String,
-    #[serde(default)]
-    pub avatar: std::collections::HashMap<String, String>,
+    #[serde(default, deserialize_with = "de_map_lenient")]
+    pub avatar: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TagDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_i64_lenient")]
     pub id: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub alias: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_i64_lenient")]
     pub category_id: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub category: String,
-    #[serde(default = "default_purity")]
+    #[serde(default = "default_purity", deserialize_with = "de_string_or_purity")]
     pub purity: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub created_at: String,
 }
 
@@ -83,43 +199,47 @@ fn default_purity() -> String {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WallpaperDto {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub url: String,
-    #[serde(default, alias = "shortUrl")]
+    #[serde(default, alias = "shortUrl", deserialize_with = "de_string_lenient")]
     pub short_url: String,
     #[serde(default)]
     pub uploader: Option<UploaderDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_u64_lenient")]
     pub views: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_u64_lenient")]
     pub favorites: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub source: String,
-    #[serde(default = "default_purity")]
+    #[serde(default = "default_purity", deserialize_with = "de_string_or_purity")]
     pub purity: String,
-    #[serde(default = "default_category")]
+    #[serde(default = "default_category", deserialize_with = "de_string_or_category")]
     pub category: String,
-    #[serde(default, alias = "dimensionX")]
+    #[serde(default, alias = "dimensionX", deserialize_with = "de_u32_lenient")]
     pub dimension_x: u32,
-    #[serde(default, alias = "dimensionY")]
+    #[serde(default, alias = "dimensionY", deserialize_with = "de_u32_lenient")]
     pub dimension_y: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub resolution: String,
-    #[serde(default = "default_ratio")]
+    #[serde(default = "default_ratio", deserialize_with = "de_string_or_ratio")]
     pub ratio: String,
-    #[serde(default, alias = "fileSize")]
+    #[serde(default, alias = "fileSize", deserialize_with = "de_u64_lenient")]
     pub file_size: u64,
-    #[serde(default = "default_file_type", alias = "fileType")]
+    #[serde(
+        default = "default_file_type",
+        alias = "fileType",
+        deserialize_with = "de_string_or_file_type"
+    )]
     pub file_type: String,
-    #[serde(default, alias = "createdAt")]
+    #[serde(default, alias = "createdAt", deserialize_with = "de_string_lenient")]
     pub created_at: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_lenient")]
     pub colors: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub path: String,
     #[serde(default)]
     pub thumbs: ThumbsDto,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_lenient")]
     pub tags: Vec<TagDto>,
 }
 
@@ -159,34 +279,36 @@ pub struct UserSettingsResponseDto {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UserSettingsDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub thumb_size: String,
     #[serde(default)]
-    pub per_page: serde_json::Value,
-    #[serde(default)]
+    pub per_page: Value,
+    #[serde(default, deserialize_with = "de_i32_lenient")]
     pub ai_art_filter: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CollectionsResponseDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_lenient")]
     pub data: Vec<CollectionDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CollectionDto {
+    #[serde(deserialize_with = "de_i64_lenient")]
     pub id: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_lenient")]
     pub label: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_u64_lenient")]
     pub views: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_i32_lenient")]
     pub public: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_u64_lenient")]
     pub count: u64,
 }
 
 /// Exact JSON schema match with Android `com.wallpure.app.data.local.BookmarkEntry`
+#[allow(non_snake_case)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookmarkEntry {
     pub wallpaper: WallpaperDto,
@@ -200,6 +322,7 @@ fn default_folder() -> String {
     "默认".to_string()
 }
 
+#[allow(non_snake_case)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadRecord {
     pub id: String,
@@ -210,6 +333,7 @@ pub struct DownloadRecord {
     pub downloadedAt: i64,
 }
 
+#[allow(non_snake_case)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FollowedUser {
     pub username: String,
@@ -219,6 +343,7 @@ pub struct FollowedUser {
     pub addedAt: i64,
 }
 
+#[allow(non_snake_case)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchFilter {
     #[serde(default)]
@@ -335,6 +460,7 @@ impl SearchFilter {
     }
 }
 
+#[allow(non_snake_case)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonitorInfo {
     pub index: usize,
@@ -347,6 +473,7 @@ pub struct MonitorInfo {
     pub isPrimary: bool,
 }
 
+#[allow(non_snake_case)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -456,6 +583,7 @@ impl Default for AppSettings {
     }
 }
 
+#[allow(non_snake_case)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectivityResult {
     pub success: bool,
@@ -464,6 +592,7 @@ pub struct ConnectivityResult {
     pub proxyUsed: String,
 }
 
+#[allow(non_snake_case)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadResult {
     pub path: String,

@@ -5,6 +5,7 @@ use crate::models::{
 use crate::wallpaper_win;
 use futures_util::StreamExt;
 use reqwest::{Client, Proxy, Response};
+use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -131,6 +132,14 @@ impl WallhavenClient {
         Err("请求失败，请重试".to_string())
     }
 
+    async fn parse_json<T: DeserializeOwned>(resp: Response, label: &str) -> Result<T, String> {
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("读取{label}响应失败: {e}"))?;
+        serde_json::from_str::<T>(&body).map_err(|e| format!("解析{label}失败: {e}"))
+    }
+
     pub async fn search(
         &self,
         settings: &AppSettings,
@@ -142,9 +151,7 @@ impl WallhavenClient {
         let pairs = filter.to_query_pairs(page, has_key, seed);
         let url = format!("{BASE_URL}/search");
         let resp = self.get_with_retry(settings, &url, &pairs).await?;
-        resp.json::<SearchResponseDto>()
-            .await
-            .map_err(|e| format!("解析搜索结果失败: {e}"))
+        Self::parse_json(resp, "搜索结果").await
     }
 
     pub async fn get_detail(
@@ -154,19 +161,14 @@ impl WallhavenClient {
     ) -> Result<WallpaperDto, String> {
         let url = format!("{BASE_URL}/w/{}", id.trim());
         let resp = self.get_with_retry(settings, &url, &[]).await?;
-        let parsed = resp
-            .json::<WallpaperDetailResponseDto>()
-            .await
-            .map_err(|e| format!("解析壁纸详情失败: {e}"))?;
+        let parsed: WallpaperDetailResponseDto = Self::parse_json(resp, "壁纸详情").await?;
         Ok(parsed.data)
     }
 
     pub async fn verify_api_key(&self, settings: &AppSettings) -> Result<UserSettingsResponseDto, String> {
         let url = format!("{BASE_URL}/settings");
         let resp = self.get_with_retry(settings, &url, &[]).await?;
-        resp.json::<UserSettingsResponseDto>()
-            .await
-            .map_err(|e| format!("解析账号设置失败: {e}"))
+        Self::parse_json(resp, "账号设置").await
     }
 
     pub async fn get_user_collections(
@@ -176,9 +178,7 @@ impl WallhavenClient {
     ) -> Result<CollectionsResponseDto, String> {
         let url = format!("{BASE_URL}/collections/{}", username.trim());
         let resp = self.get_with_retry(settings, &url, &[]).await?;
-        resp.json::<CollectionsResponseDto>()
-            .await
-            .map_err(|e| format!("解析收藏夹列表失败: {e}"))
+        Self::parse_json(resp, "收藏夹列表").await
     }
 
     pub async fn get_collection_wallpapers(
@@ -191,9 +191,7 @@ impl WallhavenClient {
         let url = format!("{BASE_URL}/collections/{}/{}", username.trim(), collection_id);
         let pairs = vec![("page".to_string(), page.max(1).to_string())];
         let resp = self.get_with_retry(settings, &url, &pairs).await?;
-        resp.json::<SearchResponseDto>()
-            .await
-            .map_err(|e| format!("解析收藏夹壁纸失败: {e}"))
+        Self::parse_json(resp, "收藏夹壁纸").await
     }
 
     pub async fn check_connectivity(&self, settings: &AppSettings) -> ConnectivityResult {
