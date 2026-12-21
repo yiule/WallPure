@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { suggestTags } from "../lib/tagDictionary";
 import { SORTING_TABS, TOP_RANGES } from "../lib/presets";
+import appIcon from "../assets/app-icon.png";
 import type { MonitorInfo, SearchFilter, WallpaperSorting, TopRange } from "../types";
 
 export type ActiveView = "explore" | "library" | "settings";
@@ -127,10 +128,13 @@ export function TitleBar({
           )}
           <div className="brand" onClick={() => onViewChange("explore")}>
             <span className="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="18" height="18">
-                <circle cx="16.5" cy="7.5" r="2.6" fill="#38BDF8" />
-                <path d="M2.5 18.5L9.2 8.2L13.6 14.5L16.3 11L21.5 18.5Z" fill="currentColor" />
-              </svg>
+              <img
+                src={appIcon}
+                alt="WallPure"
+                width={20}
+                height={20}
+                style={{ borderRadius: 5, display: "block" }}
+              />
             </span>
             <span className="brand-name">WallPure</span>
           </div>
