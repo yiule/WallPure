@@ -10,15 +10,29 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use storage::AppStorage;
 use tauri::{
+    http::{header, Response, StatusCode},
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Manager, WindowEvent,
 };
+use url::Url;
+
+fn build_error_response(status: StatusCode, msg: String) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(msg.into_bytes())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let storage = Arc::new(AppStorage::new());
     let client = Arc::new(WallhavenClient::new());
+
+    let protocol_storage = storage.clone();
+    let protocol_client = client.clone();
 
     let scheduler_storage = storage.clone();
     let scheduler_client = client.clone();
@@ -26,11 +40,56 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol("wallimg", move |_ctx, request, responder| {
+            let uri_str = request.uri().to_string();
+            let target_url = Url::parse(&uri_str)
+                .ok()
+                .and_then(|u| u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned()));
+
+            let Some(image_url) = target_url.filter(|s| !s.is_empty()) else {
+                responder.respond(build_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "missing url query parameter".to_string(),
+                ));
+                return;
+            };
+
+            let s = protocol_storage.clone();
+            let c = protocol_client.clone();
+            tauri::async_runtime::spawn(async move {
+                let settings = s.get_settings();
+                let cache_dir = s.image_cache_dir();
+                match c.fetch_image_cached(&settings, &cache_dir, &image_url).await {
+                    Ok((bytes, mime)) => {
+                        let resp = Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, mime)
+                            .header(header::CACHE_CONTROL, "public, max-age=86400")
+                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                            .body(bytes)
+                            .unwrap_or_else(|_| build_error_response(StatusCode::INTERNAL_SERVER_ERROR, "response error".to_string()));
+                        responder.respond(resp);
+                    }
+                    Err(err) => {
+                        responder.respond(build_error_response(StatusCode::BAD_GATEWAY, err));
+                    }
+                }
+            });
+        })
         .manage(AppState {
             storage: storage.clone(),
             client: client.clone(),
         })
         .setup(move |app| {
+            // Apply DWM dark frame & Windows 11 rounded corners
+            #[cfg(target_os = "windows")]
+            if let Some(win) = app.get_webview_window("main") {
+                if let Ok(hwnd) = win.hwnd() {
+                    let is_dark = storage.get_settings().themeMode != "light";
+                    wallpaper_win::configure_window_appearance(hwnd.0 as isize, is_dark);
+                }
+            }
+
             // System tray menu
             let show_i = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let next_i = MenuItem::with_id(app, "next", "立即换一张壁纸", true, None::<&str>)?;
@@ -137,7 +196,13 @@ pub fn run() {
             commands::add_bookmarks,
             commands::remove_bookmark,
             commands::export_bookmarks_json,
+            commands::export_bookmarks_to_file,
             commands::import_bookmarks_json,
+            commands::import_bookmarks_from_file,
+            commands::get_image_cache_bytes,
+            commands::clear_image_cache,
+            commands::copy_wallpaper_to_clipboard,
+            commands::set_window_theme,
             commands::get_downloads,
             commands::get_search_history,
             commands::add_search_history,

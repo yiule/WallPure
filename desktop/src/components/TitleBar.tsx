@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Search,
   PanelLeftClose,
@@ -9,6 +10,10 @@ import {
   X,
   Monitor,
   Languages,
+  Minus,
+  Square,
+  Copy,
+  ChevronDown,
 } from "lucide-react";
 import { suggestTags } from "../lib/tagDictionary";
 import { SORTING_TABS, TOP_RANGES } from "../lib/presets";
@@ -62,15 +67,34 @@ export function TitleBar({
   onRemoveHistory,
 }: TitleBarProps) {
   const [focused, setFocused] = useState(false);
+  const [showRangeMenu, setShowRangeMenu] = useState(false);
+  const [maximized, setMaximized] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const rangeRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const suggestions = suggestTags(query, 8);
   const primaryMonitor = monitors.find((m) => m.isPrimary) ?? monitors[0];
+  const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  useEffect(() => {
+    if (!isTauri) return;
+    const win = getCurrentWindow();
+    win.isMaximized().then(setMaximized).catch(() => {});
+    const unlistenPromise = win.onResized(() => {
+      win.isMaximized().then(setMaximized).catch(() => {});
+    });
+    return () => {
+      unlistenPromise.then((fn) => fn()).catch(() => {});
+    };
+  }, [isTauri]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setFocused(false);
+      }
+      if (rangeRef.current && !rangeRef.current.contains(e.target as Node)) {
+        setShowRangeMenu(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
@@ -107,63 +131,115 @@ export function TitleBar({
     inputRef.current?.focus();
   };
 
-  const showDropdown = focused && (suggestions.length > 0 || (!query.trim() && searchHistory.length > 0));
+  const showDropdown =
+    focused && (suggestions.length > 0 || (!query.trim() && searchHistory.length > 0));
+  const currentRangeLabel =
+    TOP_RANGES.find((r) => r.value === filter.topRange)?.label ?? filter.topRange;
 
   return (
-    <header className="topbar">
-      <div className="topbar-main">
-        <div className="brand-group">
-          {view === "explore" && (
-            <button
-              className="icon-btn"
-              onClick={onToggleSidebar}
-              title={sidebarOpen ? "收起筛选栏" : "展开筛选栏"}
-              aria-label="切换筛选栏"
-            >
-              {sidebarOpen ? <PanelLeftClose size={17} /> : <PanelLeft size={17} />}
-              {!sidebarOpen && activeFilterCount > 0 && (
-                <span className="filter-dot">{activeFilterCount}</span>
-              )}
-            </button>
-          )}
-          <div className="brand" onClick={() => onViewChange("explore")}>
-            <span className="brand-mark" aria-hidden="true">
-              <img
-                src={appIcon}
-                alt="WallPure"
-                width={20}
-                height={20}
-                style={{ borderRadius: 5, display: "block" }}
-              />
-            </span>
-            <span className="brand-name">WallPure</span>
-          </div>
+    <header className="topbar" data-tauri-drag-region>
+      <div className="topbar-left" data-tauri-drag-region>
+        {view === "explore" && (
+          <button
+            className="icon-btn"
+            onClick={onToggleSidebar}
+            title={sidebarOpen ? "收起筛选栏 (B)" : "展开筛选栏 (B)"}
+            aria-label="切换筛选栏"
+          >
+            {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeft size={16} />}
+            {!sidebarOpen && activeFilterCount > 0 && (
+              <span className="filter-dot">{activeFilterCount}</span>
+            )}
+          </button>
+        )}
+
+        <div className="brand" onClick={() => onViewChange("explore")} title="WallPure">
+          <img
+            src={appIcon}
+            alt="WallPure"
+            width={19}
+            height={19}
+            style={{ borderRadius: 5, display: "block" }}
+          />
         </div>
 
         <nav className="nav-switch" aria-label="主导航">
           <button
             className={`nav-pill ${view === "explore" ? "active" : ""}`}
             onClick={() => onViewChange("explore")}
+            title="探索"
           >
-            <Compass size={15} />
+            <Compass size={14} />
             <span>探索</span>
           </button>
           <button
             className={`nav-pill ${view === "library" ? "active" : ""}`}
             onClick={() => onViewChange("library")}
+            title="收藏"
           >
-            <Bookmark size={15} />
+            <Bookmark size={14} />
             <span>收藏</span>
           </button>
           <button
             className={`nav-pill ${view === "settings" ? "active" : ""}`}
             onClick={() => onViewChange("settings")}
+            title="设置"
           >
-            <Settings size={15} />
+            <Settings size={14} />
             <span>设置</span>
           </button>
         </nav>
 
+        {view === "explore" && (
+          <>
+            <span className="bar-divider" aria-hidden="true" />
+            <div className="sort-tabs inline">
+              {SORTING_TABS.map((t) => (
+                <button
+                  key={t.value}
+                  className={`sort-tab compact ${filter.sorting === t.value ? "active" : ""}`}
+                  onClick={() => onSortingChange(t.value)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {filter.sorting === "toplist" && (
+              <div className="range-dropdown-wrap" ref={rangeRef}>
+                <button
+                  className="chip-btn compact"
+                  onClick={() => setShowRangeMenu((v) => !v)}
+                  title="榜单时间范围"
+                >
+                  <span>{currentRangeLabel}</span>
+                  <ChevronDown size={13} />
+                </button>
+                {showRangeMenu && (
+                  <div className="range-menu">
+                    {TOP_RANGES.map((r) => (
+                      <button
+                        key={r.value}
+                        className={`menu-item ${filter.topRange === r.value ? "active" : ""}`}
+                        onClick={() => {
+                          setShowRangeMenu(false);
+                          onTopRangeChange(r.value);
+                        }}
+                      >
+                        {r.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      <div className="drag-spacer" data-tauri-drag-region />
+
+      <div className="topbar-right">
         <div className="search-wrap" ref={wrapRef}>
           <form
             className="search-box"
@@ -174,14 +250,14 @@ export function TitleBar({
               onSubmitSearch();
             }}
           >
-            <Search size={15} className="search-icon" />
+            <Search size={14} className="search-icon" />
             <input
               ref={inputRef}
               type="text"
               value={query}
               onFocus={() => setFocused(true)}
               onChange={(e) => onQueryChange(e.target.value)}
-              placeholder="搜索英文标签或中文联想词（Ctrl+K）"
+              placeholder="搜标签 / 中文联想 (Ctrl+K)"
             />
             {query && (
               <button
@@ -193,7 +269,7 @@ export function TitleBar({
                 }}
                 aria-label="清空搜索"
               >
-                <X size={14} />
+                <X size={13} />
               </button>
             )}
           </form>
@@ -269,57 +345,54 @@ export function TitleBar({
             </div>
           )}
         </div>
+
+        {view === "explore" && primaryMonitor && (
+          <button
+            className={`chip-btn compact ${
+              filter.resolutions === `${primaryMonitor.width}x${primaryMonitor.height}` ||
+              filter.atleast === `${primaryMonitor.width}x${primaryMonitor.height}`
+                ? "active"
+                : ""
+            }`}
+            onClick={() => onMatchMonitor(`${primaryMonitor.width}x${primaryMonitor.height}`)}
+            title={`一键匹配主屏分辨率 ${primaryMonitor.width}x${primaryMonitor.height}`}
+          >
+            <Monitor size={12} />
+            <span className="tabular">
+              {primaryMonitor.width}x{primaryMonitor.height}
+            </span>
+          </button>
+        )}
+
+        {isTauri && (
+          <div className="window-controls">
+            <button
+              className="win-btn"
+              onClick={() => void getCurrentWindow().minimize()}
+              title="最小化"
+              aria-label="最小化"
+            >
+              <Minus size={14} />
+            </button>
+            <button
+              className="win-btn"
+              onClick={() => void getCurrentWindow().toggleMaximize()}
+              title={maximized ? "还原" : "最大化"}
+              aria-label={maximized ? "还原" : "最大化"}
+            >
+              {maximized ? <Copy size={11} /> : <Square size={11} />}
+            </button>
+            <button
+              className="win-btn close"
+              onClick={() => void getCurrentWindow().close()}
+              title="关闭"
+              aria-label="关闭"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
       </div>
-
-      {view === "explore" && (
-        <div className="subbar">
-          <div className="sort-tabs">
-            {SORTING_TABS.map((t) => (
-              <button
-                key={t.value}
-                className={`sort-tab ${filter.sorting === t.value ? "active" : ""}`}
-                onClick={() => onSortingChange(t.value)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="subbar-actions">
-            {filter.sorting === "toplist" && (
-              <div className="range-group" role="group" aria-label="榜单时间">
-                {TOP_RANGES.map((r) => (
-                  <button
-                    key={r.value}
-                    className={`range-chip ${filter.topRange === r.value ? "active" : ""}`}
-                    onClick={() => onTopRangeChange(r.value)}
-                  >
-                    {r.label}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {primaryMonitor && (
-              <button
-                className={`chip-btn ${
-                  filter.resolutions === `${primaryMonitor.width}x${primaryMonitor.height}` ||
-                  filter.atleast === `${primaryMonitor.width}x${primaryMonitor.height}`
-                    ? "active"
-                    : ""
-                }`}
-                onClick={() => onMatchMonitor(`${primaryMonitor.width}x${primaryMonitor.height}`)}
-                title={`一键筛选匹配主屏分辨率 ${primaryMonitor.width}x${primaryMonitor.height}`}
-              >
-                <Monitor size={13} />
-                <span className="tabular">
-                  {primaryMonitor.width}x{primaryMonitor.height}
-                </span>
-              </button>
-            )}
-          </div>
-        </div>
-      )}
     </header>
   );
 }

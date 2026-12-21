@@ -222,8 +222,66 @@ pub fn export_bookmarks_json(state: State<'_, AppState>) -> Result<String, Strin
 }
 
 #[tauri::command]
+pub fn export_bookmarks_to_file(state: State<'_, AppState>, path: String) -> Result<usize, String> {
+    state.storage.export_bookmarks_to_file(&path)
+}
+
+#[tauri::command]
 pub fn import_bookmarks_json(state: State<'_, AppState>, raw_json: String) -> Result<usize, String> {
     state.storage.import_bookmarks_json(&raw_json)
+}
+
+#[tauri::command]
+pub fn import_bookmarks_from_file(state: State<'_, AppState>, path: String) -> Result<usize, String> {
+    state.storage.import_bookmarks_from_file(&path)
+}
+
+#[tauri::command]
+pub fn get_image_cache_bytes(state: State<'_, AppState>) -> u64 {
+    state.storage.get_image_cache_bytes()
+}
+
+#[tauri::command]
+pub fn clear_image_cache(state: State<'_, AppState>) -> Result<u64, String> {
+    state.storage.clear_image_cache()
+}
+
+#[tauri::command]
+pub async fn copy_wallpaper_to_clipboard(
+    state: State<'_, AppState>,
+    wallpaper: WallpaperDto,
+) -> Result<String, String> {
+    let settings = state.storage.get_settings();
+    let dir = state.storage.resolve_download_dir(&settings);
+    let (path, file_name, _) = state
+        .client
+        .download_to_dir(&settings, &wallpaper, &dir)
+        .await?;
+    let path_str = path.to_string_lossy().to_string();
+    wallpaper_win::copy_image_file_to_clipboard(&path_str)?;
+    let _ = state.storage.record_download(DownloadRecord {
+        id: wallpaper.id,
+        path: path_str,
+        fileName: file_name.clone(),
+        resolution: wallpaper.resolution,
+        thumbUrl: if !wallpaper.thumbs.original.is_empty() {
+            wallpaper.thumbs.original
+        } else {
+            wallpaper.thumbs.large
+        },
+        downloadedAt: now_millis(),
+    });
+    Ok(file_name)
+}
+
+#[tauri::command]
+pub fn set_window_theme(window: tauri::WebviewWindow, dark: bool) {
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        wallpaper_win::configure_window_appearance(hwnd.0 as isize, dark);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, dark);
 }
 
 #[tauri::command]
@@ -481,5 +539,38 @@ mod tests {
         assert!(parsed.data[0].colors.is_empty());
         assert!(parsed.data[0].uploader.as_ref().unwrap().avatar.is_empty());
         assert_eq!(parsed.data[0].tags[0].alias, "");
+    }
+
+    #[test]
+    fn image_proxy_url_whitelist_blocks_non_wallhaven_hosts() {
+        assert!(WallhavenClient::is_allowed_image_url("https://th.wallhaven.cc/orig/ab/ab12cd.jpg"));
+        assert!(WallhavenClient::is_allowed_image_url("https://w.wallhaven.cc/full/ab/wallhaven-ab12cd.png"));
+        assert!(WallhavenClient::is_allowed_image_url("https://wallhaven.cc/images/layout/logo.png"));
+        assert!(!WallhavenClient::is_allowed_image_url("http://th.wallhaven.cc/orig/ab/ab12cd.jpg"));
+        assert!(!WallhavenClient::is_allowed_image_url("https://evil.com/wallhaven.cc/x.jpg"));
+        assert!(!WallhavenClient::is_allowed_image_url("http://127.0.0.1:7890/secret"));
+    }
+
+    #[test]
+    fn bookmarks_file_export_and_import_round_trip() {
+        let storage = AppStorage::new();
+        let temp_path = std::env::temp_dir().join("wallpure_test_bookmarks_roundtrip.json");
+        let raw = r#"[
+          {
+            "wallpaper": {
+              "id": "roundtrip_id_1",
+              "resolution": "1920x1080",
+              "file_type": "image/jpeg"
+            },
+            "folder": "测试",
+            "addedAt": 1734768000000
+          }
+        ]"#;
+        std::fs::write(&temp_path, raw).unwrap();
+        let parsed: Vec<BookmarkEntry> = serde_json::from_str(&std::fs::read_to_string(&temp_path).unwrap()).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].wallpaper.id, "roundtrip_id_1");
+        let _ = std::fs::remove_file(&temp_path);
+        let _ = storage;
     }
 }

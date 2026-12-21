@@ -4,16 +4,19 @@ import {
   BookmarkCheck,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   ExternalLink,
   Info,
   Loader2,
   Monitor,
+  Pause,
+  Play,
   Search,
   X,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api } from "../lib/tauri";
+import { api, proxyImageUrl } from "../lib/tauri";
 import { formatCount, formatFileSize } from "../lib/presets";
 import type { WallpaperDto } from "../types";
 
@@ -26,6 +29,7 @@ interface LightboxModalProps {
   onClose: () => void;
   onToggleBookmark: (wp: WallpaperDto) => void;
   onDownload: (wp: WallpaperDto) => void;
+  onCopyImage: (wp: WallpaperDto) => void;
   onOpenApply: (wp: WallpaperDto) => void;
   onSearchTag: (query: string) => void;
   onSearchColor: (hex: string) => void;
@@ -40,6 +44,7 @@ export function LightboxModal({
   onClose,
   onToggleBookmark,
   onDownload,
+  onCopyImage,
   onOpenApply,
   onSearchTag,
   onSearchColor,
@@ -48,6 +53,7 @@ export function LightboxModal({
   const [detail, setDetail] = useState<WallpaperDto | null>(null);
   const [showHud, setShowHud] = useState(true);
   const [showInfo, setShowInfo] = useState(false);
+  const [slideshow, setSlideshow] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState<{ x: number; y: number } | null>(null);
@@ -55,12 +61,20 @@ export function LightboxModal({
 
   const active = detail && detail.id === wp?.id ? detail : wp;
 
+  // Fetch full metadata + preload next image for zero-wait arrow switching
   useEffect(() => {
     if (!wp) return;
     setZoom(1);
     setOffset({ x: 0, y: 0 });
     setFullLoaded(false);
     setDetail(null);
+
+    const nextWp = items[index + 1];
+    if (nextWp) {
+      const preload = new Image();
+      preload.src = proxyImageUrl(nextWp.path || nextWp.thumbs.original || nextWp.thumbs.large);
+    }
+
     if (wp.tags.length === 0) {
       let cancelled = false;
       api
@@ -73,7 +87,16 @@ export function LightboxModal({
         cancelled = true;
       };
     }
-  }, [wp?.id]);
+  }, [wp?.id, index, items]);
+
+  // Slideshow timer (5s interval)
+  useEffect(() => {
+    if (!slideshow || items.length <= 1) return;
+    const timer = window.setTimeout(() => {
+      onIndexChange((index + 1) % items.length);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [slideshow, index, items.length, onIndexChange]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -85,20 +108,33 @@ export function LightboxModal({
         e.preventDefault();
         setShowHud((v) => !v);
       } else if (e.key.toLowerCase() === "d") onDownload(active);
+      else if (e.key.toLowerCase() === "c") onCopyImage(active);
       else if (e.key.toLowerCase() === "s") onToggleBookmark(active);
       else if (e.key.toLowerCase() === "w") onOpenApply(active);
+      else if (e.key.toLowerCase() === "p" && items.length > 1) setSlideshow((v) => !v);
       else if (e.key.toLowerCase() === "i") setShowInfo((v) => !v);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [wp, active, index, items.length, onClose, onIndexChange, onDownload, onToggleBookmark, onOpenApply]);
+  }, [
+    wp,
+    active,
+    index,
+    items.length,
+    onClose,
+    onIndexChange,
+    onDownload,
+    onCopyImage,
+    onToggleBookmark,
+    onOpenApply,
+  ]);
 
   if (!wp) return null;
 
   const isBookmarked = bookmarkedIds.has(wp.id);
   const isDownloaded = downloadedIds.has(wp.id);
-  const thumbUrl = wp.thumbs.original || wp.thumbs.large;
-  const fullUrl = wp.path || thumbUrl;
+  const thumbUrl = proxyImageUrl(wp.thumbs.original || wp.thumbs.large);
+  const fullUrl = proxyImageUrl(wp.path || wp.thumbs.original || wp.thumbs.large);
 
   return (
     <div className="lightbox">
@@ -189,6 +225,10 @@ export function LightboxModal({
                 <Monitor size={15} />
                 <span>设为壁纸</span>
               </button>
+              <button className="lb-btn" onClick={() => onCopyImage(active)} title="复制原图 (C)">
+                <Copy size={15} />
+                <span>复制图片</span>
+              </button>
               <button className="lb-btn" onClick={() => onDownload(active)} title="快捷键 D">
                 <Download size={15} />
                 <span>{isDownloaded ? "已下载" : "下载"}</span>
@@ -201,6 +241,15 @@ export function LightboxModal({
                 {isBookmarked ? <BookmarkCheck size={15} /> : <Bookmark size={15} />}
                 <span>{isBookmarked ? "已收藏" : "收藏"}</span>
               </button>
+              {items.length > 1 && (
+                <button
+                  className={`lb-btn ${slideshow ? "active" : ""}`}
+                  onClick={() => setSlideshow((v) => !v)}
+                  title="幻灯片播放 (P)"
+                >
+                  {slideshow ? <Pause size={15} /> : <Play size={15} />}
+                </button>
+              )}
               <button
                 className={`lb-btn ${showInfo ? "active" : ""}`}
                 onClick={() => setShowInfo((v) => !v)}
@@ -217,7 +266,7 @@ export function LightboxModal({
 
         {showHud && (
           <div className="lb-hint">
-            ← / → 切图 · 滚轮缩放 · W 设壁纸 · D 下载 · S 收藏 · I 详情 · Space 隐藏工具栏
+            ← / → 切图 · 滚轮缩放 · W 设壁纸 · C 复制图片 · D 下载 · S 收藏 · P 幻灯片 · I 详情 · Space 隐藏
           </div>
         )}
       </div>

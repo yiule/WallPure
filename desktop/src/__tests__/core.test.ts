@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applySuggestion, suggestTags, translateIfExact } from "../lib/tagDictionary";
 import { buildQueryParams, defaultFilter, formatCount, formatFileSize } from "../lib/presets";
+import { proxyImageUrl } from "../lib/tauri";
 import type { BookmarkEntry } from "../types";
 
 describe("shared Chinese tag dictionary", () => {
@@ -83,5 +84,11 @@ describe("formatters & bookmark interop", () => {
     );
     expect(sample[0].wallpaper.id).toBe("zm6qmw");
     expect(sample[0].folder).toBe("桌面");
+  });
+
+  it("passes image URLs through in non-Tauri environments", () => {
+    const raw = "https://th.wallhaven.cc/orig/ab/ab12cd.jpg";
+    expect(proxyImageUrl(raw)).toBe(raw);
+    expect(proxyImageUrl("")).toBe("");
   });
 });

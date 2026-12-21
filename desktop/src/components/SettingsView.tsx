@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Eye, EyeOff, FolderOpen, Loader2, Play, ShieldCheck, Wifi } from "lucide-react";
+import { Eye, EyeOff, FolderOpen, Loader2, Play, ShieldCheck, Trash2, Wifi } from "lucide-react";
 import { api } from "../lib/tauri";
+import { formatFileSize } from "../lib/presets";
 import type { AppSettings, FitMode, MonitorInfo } from "../types";
 
 interface SettingsViewProps {
@@ -29,6 +30,11 @@ export function SettingsView({
   const [proxyHost, setProxyHost] = useState(settings.proxyHost);
   const [proxyPort, setProxyPort] = useState(String(settings.proxyPort));
   const [autoQuery, setAutoQuery] = useState(settings.autoWallpaperQuery);
+  const [cacheBytes, setCacheBytes] = useState(0);
+
+  useEffect(() => {
+    api.getImageCacheBytes().then(setCacheBytes).catch(() => {});
+  }, []);
 
   const update = (patch: Partial<AppSettings>) => {
     void onSave({ ...settings, ...patch });
@@ -214,6 +220,24 @@ export function SettingsView({
               onChange={(e) => update({ skipIfExists: e.target.checked })}
             />
           </label>
+
+          <div className="setting-row">
+            <div>
+              <div>本地图片缓存（上限 300 MB）</div>
+              <div className="group-desc tabular">当前占用：{formatFileSize(cacheBytes)}</div>
+            </div>
+            <button
+              className="ghost-btn"
+              onClick={async () => {
+                const next = await api.clearImageCache();
+                setCacheBytes(next);
+                onToast("已清理本地图片缓存");
+              }}
+            >
+              <Trash2 size={14} />
+              <span>清理缓存</span>
+            </button>
+          </div>
         </section>
 
         <section className="settings-group">
@@ -457,7 +481,7 @@ export function SettingsView({
         <section className="settings-group">
           <h2>关于</h2>
           <p className="group-desc">
-            WallPure Desktop v1.0.1 · Tauri 2 + Rust + React · 无广告、纯净开源 · 壁纸数据来自 wallhaven.cc 公开 API v1。
+            WallPure Desktop v1.0.2 · Tauri 2 + Rust + React · 无广告、纯净开源 · 壁纸数据来自 wallhaven.cc 公开 API v1。
           </p>
         </section>
       </div>

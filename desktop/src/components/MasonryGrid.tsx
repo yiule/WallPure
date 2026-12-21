@@ -3,18 +3,22 @@ import {
   Bookmark,
   BookmarkCheck,
   Check,
+  Copy,
   Download,
   ImageOff,
+  Link,
   Loader2,
   Monitor,
   RefreshCw,
 } from "lucide-react";
 import { formatFileSize, getAspectRatio } from "../lib/presets";
-import type { AppSettings, WallpaperDto } from "../types";
+import { proxyImageUrl } from "../lib/tauri";
+import type { AppSettings, MonitorInfo, WallpaperDto } from "../types";
 
 interface MasonryGridProps {
   items: WallpaperDto[];
   settings: AppSettings;
+  monitors: MonitorInfo[];
   loading: boolean;
   loadingMore: boolean;
   hasMore: boolean;
@@ -29,6 +33,9 @@ interface MasonryGridProps {
   onToggleBookmark: (wp: WallpaperDto) => void;
   onDownload: (wp: WallpaperDto) => void;
   onQuickApply: (wp: WallpaperDto) => void;
+  onApplyDirect: (wp: WallpaperDto, monitorId: string | null) => void;
+  onCopyImage: (wp: WallpaperDto) => void;
+  onCopyLink: (wp: WallpaperDto) => void;
   onToggleSelect: (wp: WallpaperDto) => void;
   onClearSelection: () => void;
   onBatchBookmark: () => void;
@@ -69,6 +76,7 @@ function useContainerColumns(
 export function MasonryGrid({
   items,
   settings,
+  monitors,
   loading,
   loadingMore,
   hasMore,
@@ -83,6 +91,9 @@ export function MasonryGrid({
   onToggleBookmark,
   onDownload,
   onQuickApply,
+  onApplyDirect,
+  onCopyImage,
+  onCopyLink,
   onToggleSelect,
   onClearSelection,
   onBatchBookmark,
@@ -91,6 +102,24 @@ export function MasonryGrid({
   const wrapRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const cols = useContainerColumns(wrapRef, settings.columns);
+  const [ctxMenu, setCtxMenu] = useState<{
+    wp: WallpaperDto;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -157,7 +186,13 @@ export function MasonryGrid({
   const selectionMode = selectedIds.size > 0;
 
   return (
-    <div className="masonry-scroll" ref={wrapRef}>
+    <div
+      className="masonry-scroll"
+      ref={wrapRef}
+      onScroll={() => {
+        if (ctxMenu) setCtxMenu(null);
+      }}
+    >
       {selectionMode && (
         <div className="selection-bar">
           <span>已选择 {selectedIds.size} 张</span>
@@ -190,6 +225,14 @@ export function MasonryGrid({
                 isSelected={selectedIds.has(wp.id)}
                 selectionMode={selectionMode}
                 onOpen={() => (selectionMode ? onToggleSelect(wp) : onOpen(wp, idx))}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  const menuW = 220;
+                  const menuH = 220 + monitors.length * 32;
+                  const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
+                  const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
+                  setCtxMenu({ wp, x: Math.max(8, x), y: Math.max(8, y) });
+                }}
                 onToggleSelect={() => onToggleSelect(wp)}
                 onToggleBookmark={() => onToggleBookmark(wp)}
                 onDownload={() => onDownload(wp)}
@@ -215,6 +258,91 @@ export function MasonryGrid({
           <span className="muted">已显示全部结果</span>
         )}
       </div>
+
+      {ctxMenu && (
+        <div
+          className="context-menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            className="menu-item"
+            onClick={() => {
+              const target = ctxMenu.wp;
+              setCtxMenu(null);
+              onApplyDirect(target, null);
+            }}
+          >
+            <Monitor size={14} />
+            <span>设为全部屏幕壁纸</span>
+          </button>
+          {monitors.map((m) => (
+            <button
+              key={m.id}
+              className="menu-item"
+              onClick={() => {
+                const target = ctxMenu.wp;
+                setCtxMenu(null);
+                onApplyDirect(target, m.id);
+              }}
+            >
+              <Monitor size={14} />
+              <span>
+                设为 {m.label} ({m.width}x{m.height})
+              </span>
+            </button>
+          ))}
+          <div className="menu-sep" />
+          <button
+            className="menu-item"
+            onClick={() => {
+              const target = ctxMenu.wp;
+              setCtxMenu(null);
+              onDownload(target);
+            }}
+          >
+            <Download size={14} />
+            <span>下载原图</span>
+          </button>
+          <button
+            className="menu-item"
+            onClick={() => {
+              const target = ctxMenu.wp;
+              setCtxMenu(null);
+              onCopyImage(target);
+            }}
+          >
+            <Copy size={14} />
+            <span>复制原图到剪贴板</span>
+          </button>
+          <button
+            className="menu-item"
+            onClick={() => {
+              const target = ctxMenu.wp;
+              setCtxMenu(null);
+              onToggleBookmark(target);
+            }}
+          >
+            {bookmarkedIds.has(ctxMenu.wp.id) ? (
+              <BookmarkCheck size={14} />
+            ) : (
+              <Bookmark size={14} />
+            )}
+            <span>{bookmarkedIds.has(ctxMenu.wp.id) ? "取消收藏" : "收藏"}</span>
+          </button>
+          <button
+            className="menu-item"
+            onClick={() => {
+              const target = ctxMenu.wp;
+              setCtxMenu(null);
+              onCopyLink(target);
+            }}
+          >
+            <Link size={14} />
+            <span>复制壁纸链接</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -227,6 +355,7 @@ interface WallpaperCardProps {
   isSelected: boolean;
   selectionMode: boolean;
   onOpen: () => void;
+  onContextMenu: (e: React.MouseEvent) => void;
   onToggleSelect: () => void;
   onToggleBookmark: () => void;
   onDownload: () => void;
@@ -241,15 +370,17 @@ function WallpaperCard({
   isSelected,
   selectionMode,
   onOpen,
+  onContextMenu,
   onToggleSelect,
   onToggleBookmark,
   onDownload,
   onQuickApply,
 }: WallpaperCardProps) {
   const [fallback, setFallback] = useState(false);
-  const src = fallback
+  const rawSrc = fallback
     ? wp.thumbs.large || wp.path
     : wp.thumbs.original || wp.thumbs.large || wp.path;
+  const src = proxyImageUrl(rawSrc);
   const ratio = getAspectRatio(wp);
   const placeholderBg = wp.colors[0] ? `#${wp.colors[0].replace(/^#/, "")}` : undefined;
   const purityClass =
@@ -264,6 +395,7 @@ function WallpaperCard({
       className={`wp-card ${purityClass} ${isSelected ? "selected" : ""}`}
       style={{ aspectRatio: String(ratio), backgroundColor: placeholderBg }}
       onClick={onOpen}
+      onContextMenu={onContextMenu}
     >
       <img
         src={src}

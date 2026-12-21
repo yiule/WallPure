@@ -14,6 +14,18 @@ import type {
   WallpaperDto,
 } from "../types";
 
+export function proxyImageUrl(url: string): string {
+  if (!url) return "";
+  if (
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in window &&
+    url.startsWith("https://")
+  ) {
+    return `http://wallimg.localhost/?url=${encodeURIComponent(url)}`;
+  }
+  return url;
+}
+
 export const api = {
   searchWallpapers: (filter: SearchFilter, page: number, seed?: string | null) =>
     invoke<SearchResponseDto>("search_wallpapers", { filter, page, seed: seed ?? null }),
@@ -38,6 +50,9 @@ export const api = {
   applyWallpaper: (wallpaper: WallpaperDto, monitorId: string | null, fitMode?: string) =>
     invoke<string>("apply_wallpaper", { wallpaper, monitorId, fitMode }),
 
+  copyWallpaperToClipboard: (wallpaper: WallpaperDto) =>
+    invoke<string>("copy_wallpaper_to_clipboard", { wallpaper }),
+
   listMonitors: () => invoke<MonitorInfo[]>("list_monitors"),
 
   revealInExplorer: (path: string) => invoke<void>("reveal_in_explorer", { path }),
@@ -47,6 +62,12 @@ export const api = {
   getDefaultDownloadDir: () => invoke<string>("get_default_download_dir"),
 
   saveSettings: (settings: AppSettings) => invoke<AppSettings>("save_settings", { settings }),
+
+  setWindowTheme: (dark: boolean) => invoke<void>("set_window_theme", { dark }),
+
+  getImageCacheBytes: () => invoke<number>("get_image_cache_bytes"),
+
+  clearImageCache: () => invoke<number>("clear_image_cache"),
 
   getBookmarks: () => invoke<BookmarkEntry[]>("get_bookmarks"),
 
@@ -60,8 +81,14 @@ export const api = {
 
   exportBookmarksJson: () => invoke<string>("export_bookmarks_json"),
 
+  exportBookmarksToFile: (path: string) =>
+    invoke<number>("export_bookmarks_to_file", { path }),
+
   importBookmarksJson: (rawJson: string) =>
     invoke<number>("import_bookmarks_json", { rawJson }),
+
+  importBookmarksFromFile: (path: string) =>
+    invoke<number>("import_bookmarks_from_file", { path }),
 
   getDownloads: () => invoke<DownloadRecord[]>("get_downloads"),
 

@@ -1,7 +1,10 @@
 use crate::models::{AppSettings, BookmarkEntry, DownloadRecord, FollowedUser};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
+
+pub const MAX_IMAGE_CACHE_BYTES: u64 = 300 * 1024 * 1024;
 
 pub struct AppStorage {
     data_dir: PathBuf,
@@ -44,6 +47,30 @@ impl AppStorage {
         dirs::picture_dir()
             .unwrap_or_else(|| self.data_dir.clone())
             .join("WallPure")
+    }
+
+    pub fn image_cache_dir(&self) -> PathBuf {
+        let dir = self.data_dir.join("image_cache");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    pub fn get_image_cache_bytes(&self) -> u64 {
+        let dir = self.image_cache_dir();
+        dir_size_bytes(&dir)
+    }
+
+    pub fn clear_image_cache(&self) -> Result<u64, String> {
+        let dir = self.image_cache_dir();
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        Ok(dir_size_bytes(&dir))
     }
 
     pub fn resolve_download_dir(&self, settings: &AppSettings) -> PathBuf {
@@ -119,10 +146,23 @@ impl AppStorage {
         serde_json::to_string_pretty(&*guard).map_err(|e| e.to_string())
     }
 
+    pub fn export_bookmarks_to_file(&self, path: &str) -> Result<usize, String> {
+        let guard = self.bookmarks.lock().unwrap();
+        let count = guard.len();
+        let text = serde_json::to_string_pretty(&*guard).map_err(|e| e.to_string())?;
+        fs::write(path, text).map_err(|e| format!("写入书签文件失败: {e}"))?;
+        Ok(count)
+    }
+
     pub fn import_bookmarks_json(&self, raw_json: &str) -> Result<usize, String> {
         let parsed: Vec<BookmarkEntry> =
             serde_json::from_str(raw_json).map_err(|e| format!("JSON 格式无效: {e}"))?;
         self.add_bookmarks(parsed)
+    }
+
+    pub fn import_bookmarks_from_file(&self, path: &str) -> Result<usize, String> {
+        let raw = fs::read_to_string(path).map_err(|e| format!("读取书签文件失败: {e}"))?;
+        self.import_bookmarks_json(&raw)
     }
 
     pub fn get_downloads(&self) -> Vec<DownloadRecord> {
@@ -192,6 +232,53 @@ impl AppStorage {
         guard.retain(|u| !u.username.eq_ignore_ascii_case(username));
         Self::write_json(&self.data_dir.join("followed.json"), &*guard)?;
         Ok(guard.clone())
+    }
+}
+
+pub fn dir_size_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = fs::metadata(&p) {
+            if meta.is_file() {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+pub fn evict_image_cache_if_needed(dir: &Path, max_bytes: u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.is_file() {
+                let len = meta.len();
+                let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                total += len;
+                files.push((path, len, mtime));
+            }
+        }
+    }
+    if total <= max_bytes {
+        return;
+    }
+    files.sort_by_key(|(_, _, mtime)| *mtime);
+    for (path, len, _) in files {
+        if total <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+        }
     }
 }
 

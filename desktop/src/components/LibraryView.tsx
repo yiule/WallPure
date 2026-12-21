@@ -13,7 +13,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { save, open } from "@tauri-apps/plugin-dialog";
-import { api } from "../lib/tauri";
+import { api, proxyImageUrl } from "../lib/tauri";
 import { MasonryGrid } from "./MasonryGrid";
 import type {
   AppSettings,
@@ -21,11 +21,13 @@ import type {
   CollectionDto,
   DownloadRecord,
   FollowedUser,
+  MonitorInfo,
   WallpaperDto,
 } from "../types";
 
 interface LibraryViewProps {
   settings: AppSettings;
+  monitors: MonitorInfo[];
   bookmarks: BookmarkEntry[];
   downloads: DownloadRecord[];
   followedUsers: FollowedUser[];
@@ -35,6 +37,9 @@ interface LibraryViewProps {
   onToggleBookmark: (wp: WallpaperDto) => void;
   onDownload: (wp: WallpaperDto) => void;
   onQuickApply: (wp: WallpaperDto) => void;
+  onApplyDirect: (wp: WallpaperDto, monitorId: string | null) => void;
+  onCopyImage: (wp: WallpaperDto) => void;
+  onCopyLink: (wp: WallpaperDto) => void;
   onRefreshBookmarks: () => void;
   onFollowedChange: (users: FollowedUser[]) => void;
   onToast: (msg: string) => void;
@@ -42,6 +47,7 @@ interface LibraryViewProps {
 
 export function LibraryView({
   settings,
+  monitors,
   bookmarks,
   downloads,
   followedUsers,
@@ -51,6 +57,9 @@ export function LibraryView({
   onToggleBookmark,
   onDownload,
   onQuickApply,
+  onApplyDirect,
+  onCopyImage,
+  onCopyLink,
   onRefreshBookmarks,
   onFollowedChange,
   onToast,
@@ -94,10 +103,8 @@ export function LibraryView({
         filters: [{ name: "JSON", extensions: ["json"] }],
       });
       if (!target) return;
-      const jsonText = await api.exportBookmarksJson();
-      await navigator.clipboard?.writeText(jsonText).catch(() => {});
-      onToast("已导出书签 JSON（同时复制到剪贴板，与安卓端互通）");
-      void target;
+      const count = await api.exportBookmarksToFile(target);
+      onToast(`已导出 ${count} 条书签（与安卓端 JSON 互通）`);
     } catch (e) {
       onToast(`导出失败：${String(e)}`);
     }
@@ -109,18 +116,8 @@ export function LibraryView({
         multiple: false,
         filters: [{ name: "JSON", extensions: ["json"] }],
       });
-      if (selected) {
-        const text = await navigator.clipboard.readText().catch(() => "");
-        if (text.trim().startsWith("[")) {
-          const added = await api.importBookmarksJson(text);
-          onRefreshBookmarks();
-          onToast(`已从剪贴板导入 ${added} 张新书签`);
-          return;
-        }
-      }
-      const raw = window.prompt("粘贴 WallPure 导出的书签 JSON 内容（兼容安卓端格式）：");
-      if (!raw) return;
-      const added = await api.importBookmarksJson(raw);
+      if (typeof selected !== "string") return;
+      const added = await api.importBookmarksFromFile(selected);
       onRefreshBookmarks();
       onToast(`已导入 ${added} 张新书签（自动忽略重复项）`);
     } catch (e) {
@@ -170,6 +167,7 @@ export function LibraryView({
         <MasonryGrid
           items={colItems}
           settings={settings}
+          monitors={monitors}
           loading={colLoading && colItems.length === 0}
           loadingMore={colLoading && colItems.length > 0}
           hasMore={colPage < colLastPage}
@@ -183,6 +181,9 @@ export function LibraryView({
           onToggleBookmark={onToggleBookmark}
           onDownload={onDownload}
           onQuickApply={onQuickApply}
+          onApplyDirect={onApplyDirect}
+          onCopyImage={onCopyImage}
+          onCopyLink={onCopyLink}
           onToggleSelect={() => {}}
           onClearSelection={() => {}}
           onBatchBookmark={() => {}}
@@ -255,6 +256,7 @@ export function LibraryView({
           <MasonryGrid
             items={filteredBookmarks}
             settings={settings}
+            monitors={monitors}
             loading={false}
             loadingMore={false}
             hasMore={false}
@@ -269,6 +271,9 @@ export function LibraryView({
             onToggleBookmark={onToggleBookmark}
             onDownload={onDownload}
             onQuickApply={onQuickApply}
+            onApplyDirect={onApplyDirect}
+            onCopyImage={onCopyImage}
+            onCopyLink={onCopyLink}
             onToggleSelect={() => {}}
             onClearSelection={() => {}}
             onBatchBookmark={() => {}}
@@ -372,7 +377,7 @@ export function LibraryView({
             <div className="download-list">
               {downloads.map((d) => (
                 <div key={d.id} className="download-row">
-                  <img src={d.thumbUrl} alt={d.id} />
+                  <img src={proxyImageUrl(d.thumbUrl)} alt={d.id} />
                   <div className="download-meta">
                     <strong>{d.fileName}</strong>
                     <span className="muted tabular">

@@ -7,7 +7,11 @@ mod imp {
     use std::os::windows::ffi::OsStrExt;
     use std::process::Command;
     use windows::core::{PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::Win32::Foundation::{BOOL, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+    };
     use windows::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
     };
@@ -15,17 +19,24 @@ mod imp {
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_APARTMENTTHREADED,
     };
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::System::Registry::{
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
         HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
     };
     use windows::Win32::UI::Shell::{
-        DesktopWallpaper, IDesktopWallpaper, DESKTOP_WALLPAPER_POSITION, DWPOS_CENTER, DWPOS_FILL,
-        DWPOS_FIT, DWPOS_SPAN,
+        DesktopWallpaper, IDesktopWallpaper, DESKTOP_WALLPAPER_POSITION, DROPFILES, DWPOS_CENTER,
+        DWPOS_FILL, DWPOS_FIT, DWPOS_SPAN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER,
     };
+
+    const CF_HDROP_FORMAT: u32 = 15;
+    const DWMWCP_ROUND: u32 = 2;
 
     fn to_wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -60,6 +71,73 @@ mod imp {
                 }
             }
         }
+    }
+
+    pub fn configure_window_appearance(hwnd_raw: isize, dark: bool) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        let hwnd = HWND(hwnd_raw as *mut _);
+        unsafe {
+            let dark_val: BOOL = BOOL::from(dark);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as DWMWINDOWATTRIBUTE,
+                &dark_val as *const _ as *const _,
+                std::mem::size_of::<BOOL>() as u32,
+            );
+            let corner_pref: u32 = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as DWMWINDOWATTRIBUTE,
+                &corner_pref as *const _ as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    pub fn copy_image_file_to_clipboard(path: &str) -> Result<(), String> {
+        let mut wide_path: Vec<u16> = OsStr::new(path).encode_wide().collect();
+        wide_path.push(0); // path null terminator
+        wide_path.push(0); // double null terminator for CF_HDROP
+
+        let header_size = std::mem::size_of::<DROPFILES>();
+        let path_bytes = wide_path.len() * std::mem::size_of::<u16>();
+        let total_size = header_size + path_bytes;
+
+        unsafe {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, total_size)
+                .map_err(|e| format!("分配剪贴板内存失败: {e}"))?;
+            let ptr = GlobalLock(hmem) as *mut u8;
+            if ptr.is_null() {
+                let _ = GlobalFree(hmem);
+                return Err("锁定剪贴板内存失败".to_string());
+            }
+
+            std::ptr::write_bytes(ptr, 0, total_size);
+            let dropfiles = ptr as *mut DROPFILES;
+            (*dropfiles).pFiles = header_size as u32;
+            (*dropfiles).fWide = BOOL(1);
+            std::ptr::copy_nonoverlapping(
+                wide_path.as_ptr() as *const u8,
+                ptr.add(header_size),
+                path_bytes,
+            );
+            let _ = GlobalUnlock(hmem);
+
+            if OpenClipboard(HWND::default()).is_err() {
+                let _ = GlobalFree(hmem);
+                return Err("无法打开系统剪贴板".to_string());
+            }
+            let _ = EmptyClipboard();
+            let set_res = SetClipboardData(CF_HDROP_FORMAT, HANDLE(hmem.0));
+            let _ = CloseClipboard();
+            if set_res.is_err() {
+                let _ = GlobalFree(HGLOBAL(hmem.0));
+                return Err("写入系统剪贴板失败".to_string());
+            }
+        }
+        Ok(())
     }
 
     pub fn list_monitors() -> Vec<MonitorInfo> {
@@ -207,7 +285,6 @@ mod imp {
             return Ok(());
         }
 
-        // Fallback to classic SystemParametersInfoW
         let ok = unsafe {
             SystemParametersInfoW(
                 SPI_SETDESKWALLPAPER,
@@ -326,7 +403,6 @@ mod imp {
         if raw.is_empty() {
             return None;
         }
-        // Formats: "127.0.0.1:7890" or "http=127.0.0.1:7890;https=127.0.0.1:7890"
         let picked = if raw.contains('=') {
             raw.split(';')
                 .find_map(|p| p.trim().strip_prefix("https="))
@@ -352,6 +428,10 @@ mod imp {
 #[cfg(not(target_os = "windows"))]
 mod imp {
     use super::MonitorInfo;
+    pub fn configure_window_appearance(_hwnd_raw: isize, _dark: bool) {}
+    pub fn copy_image_file_to_clipboard(_path: &str) -> Result<(), String> {
+        Err("当前仅支持在 Windows 上复制图片文件".to_string())
+    }
     pub fn list_monitors() -> Vec<MonitorInfo> {
         Vec::new()
     }

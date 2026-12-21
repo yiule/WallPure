@@ -2,6 +2,7 @@ use crate::models::{
     AppSettings, CollectionsResponseDto, ConnectivityResult, SearchFilter, SearchResponseDto,
     UserSettingsResponseDto, WallpaperDetailResponseDto, WallpaperDto,
 };
+use crate::storage::{evict_image_cache_if_needed, MAX_IMAGE_CACHE_BYTES};
 use crate::wallpaper_win;
 use futures_util::StreamExt;
 use reqwest::{Client, Proxy, Response};
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
+use url::Url;
 
 const BASE_URL: &str = "https://wallhaven.cc/api/v1";
 
@@ -299,5 +301,109 @@ impl WallhavenClient {
             .await
             .map_err(|e| format!("保存文件失败: {e}"))?;
         Ok((dest, file_name, false))
+    }
+
+    pub fn is_allowed_image_url(raw_url: &str) -> bool {
+        let Ok(parsed) = Url::parse(raw_url) else {
+            return false;
+        };
+        if parsed.scheme() != "https" {
+            return false;
+        }
+        let Some(host) = parsed.host_str() else {
+            return false;
+        };
+        let lower = host.to_ascii_lowercase();
+        lower == "wallhaven.cc" || lower.ends_with(".wallhaven.cc")
+    }
+
+    fn fnv1a_hex(input: &str) -> String {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for b in input.as_bytes() {
+            hash ^= *b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        format!("{hash:016x}")
+    }
+
+    fn guess_ext_and_mime(url: &str, content_type: Option<&str>) -> (&'static str, &'static str) {
+        if let Some(ct) = content_type {
+            let lower = ct.to_ascii_lowercase();
+            if lower.contains("png") {
+                return ("png", "image/png");
+            }
+            if lower.contains("webp") {
+                return ("webp", "image/webp");
+            }
+            if lower.contains("gif") {
+                return ("gif", "image/gif");
+            }
+            if lower.contains("jpeg") || lower.contains("jpg") {
+                return ("jpg", "image/jpeg");
+            }
+        }
+        let path_part = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+        if path_part.ends_with(".png") {
+            ("png", "image/png")
+        } else if path_part.ends_with(".webp") {
+            ("webp", "image/webp")
+        } else if path_part.ends_with(".gif") {
+            ("gif", "image/gif")
+        } else {
+            ("jpg", "image/jpeg")
+        }
+    }
+
+    pub async fn fetch_image_cached(
+        &self,
+        settings: &AppSettings,
+        cache_dir: &Path,
+        image_url: &str,
+    ) -> Result<(Vec<u8>, String), String> {
+        if !Self::is_allowed_image_url(image_url) {
+            return Err("拒绝加载非 Wallhaven HTTPS 图片地址".to_string());
+        }
+        let hash = Self::fnv1a_hex(image_url);
+        let (guess_ext, guess_mime) = Self::guess_ext_and_mime(image_url, None);
+        let guess_path = cache_dir.join(format!("{hash}.{guess_ext}"));
+        if guess_path.is_file() {
+            if let Ok(bytes) = tokio::fs::read(&guess_path).await {
+                if !bytes.is_empty() {
+                    return Ok((bytes, guess_mime.to_string()));
+                }
+            }
+        }
+
+        let _ = tokio::fs::create_dir_all(cache_dir).await;
+        let (client, _) = self.build_http_client(settings)?;
+        let resp = client
+            .get(image_url)
+            .send()
+            .await
+            .map_err(|e| format!("代理拉取图片失败: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("图片响应异常（HTTP {}）", resp.status().as_u16()));
+        }
+        let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        let (ext, mime) = Self::guess_ext_and_mime(image_url, ct.as_deref());
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("读取图片内容失败: {e}"))?
+            .to_vec();
+
+        if !bytes.is_empty() {
+            let final_path = cache_dir.join(format!("{hash}.{ext}"));
+            let tmp_path = cache_dir.join(format!("{hash}.{ext}.part"));
+            if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
+                let _ = tokio::fs::rename(&tmp_path, &final_path).await;
+                evict_image_cache_if_needed(cache_dir, MAX_IMAGE_CACHE_BYTES);
+            }
+        }
+        Ok((bytes, mime.to_string()))
     }
 }

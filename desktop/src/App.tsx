@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./lib/tauri";
+import { api, proxyImageUrl } from "./lib/tauri";
 import { countActiveFilters, defaultFilter } from "./lib/presets";
 import { translateIfExact } from "./lib/tagDictionary";
 import { TitleBar, type ActiveView } from "./components/TitleBar";
@@ -80,6 +80,7 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
   const fetchSeq = useRef(0);
+  const firstFetchDone = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -87,18 +88,33 @@ export function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
 
-  // Theme sync
+  // Theme & Windows DWM dark frame sync
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
       const dark =
         settings.themeMode === "dark" || (settings.themeMode === "system" && mq.matches);
       document.documentElement.dataset.theme = dark ? "dark" : "light";
+      void api.setWindowTheme(dark).catch(() => {});
     };
     apply();
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
   }, [settings.themeMode]);
+
+  // Global shortcut: B toggles filter sidebar
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (lightboxState || applyTarget) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "b") {
+        setSidebarOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxState, applyTarget]);
 
   // Initial load from Rust backend
   useEffect(() => {
@@ -163,11 +179,19 @@ export function App() {
     []
   );
 
-  // Trigger search whenever filter changes after init
+  // Debounced search fetch (250ms) to avoid 429 bursts when toggling multiple chips
   useEffect(() => {
     if (!ready) return;
     setSelectedIds(new Set());
-    void loadExplorePage(1, filter, null);
+    if (!firstFetchDone.current) {
+      firstFetchDone.current = true;
+      void loadExplorePage(1, filter, null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void loadExplorePage(1, filter, null);
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [ready, filter, loadExplorePage]);
 
   const bookmarkedIds = useMemo(
@@ -188,10 +212,20 @@ export function App() {
 
   const handleSaveSettings = useCallback(
     async (next: AppSettings) => {
+      const apiKeyChanged = next.apiKey.trim() !== settings.apiKey.trim();
       const saved = await api.saveSettings(next);
       setSettings(saved);
+      if (apiKeyChanged) {
+        const nextFilter =
+          !saved.apiKey.trim() && filter.nsfw ? { ...filter, nsfw: false } : filter;
+        if (nextFilter !== filter) {
+          setFilter(nextFilter);
+        } else {
+          void loadExplorePage(1, nextFilter, null);
+        }
+      }
     },
-    []
+    [settings.apiKey, filter, loadExplorePage]
   );
 
   const handleSubmitSearch = useCallback(
@@ -233,6 +267,33 @@ export function App() {
       }
     },
     [refreshDownloads, showToast]
+  );
+
+  const handleCopyImage = useCallback(
+    async (wp: WallpaperDto) => {
+      showToast("正在准备原图复制到剪贴板…");
+      try {
+        const fileName = await api.copyWallpaperToClipboard(wp);
+        await refreshDownloads();
+        showToast(`已复制原图：${fileName}（可直接 Ctrl+V 粘贴）`);
+      } catch (e) {
+        showToast(`复制失败：${String(e)}`);
+      }
+    },
+    [refreshDownloads, showToast]
+  );
+
+  const handleCopyLink = useCallback(
+    async (wp: WallpaperDto) => {
+      const link = wp.short_url || `https://wallhaven.cc/w/${wp.id}`;
+      try {
+        await navigator.clipboard.writeText(link);
+        showToast(`已复制链接：${link}`);
+      } catch {
+        showToast(link);
+      }
+    },
+    [showToast]
   );
 
   const handleApplyWallpaper = useCallback(
@@ -284,6 +345,8 @@ export function App() {
     showToast(`批量下载完成：${ok} / ${selected.length}`);
   }, [items, selectedIds, refreshDownloads, showToast]);
 
+  void proxyImageUrl;
+
   return (
     <div className="app-shell">
       <TitleBar
@@ -332,6 +395,7 @@ export function App() {
             <MasonryGrid
               items={items}
               settings={settings}
+              monitors={monitors}
               loading={loading}
               loadingMore={loadingMore}
               hasMore={page < lastPage}
@@ -345,6 +409,11 @@ export function App() {
               onToggleBookmark={handleToggleBookmark}
               onDownload={handleDownload}
               onQuickApply={(wp) => setApplyTarget(wp)}
+              onApplyDirect={(wp, monitorId) =>
+                void handleApplyWallpaper(wp, monitorId, settings.autoWallpaperFitMode)
+              }
+              onCopyImage={handleCopyImage}
+              onCopyLink={handleCopyLink}
               onToggleSelect={handleToggleSelect}
               onClearSelection={() => setSelectedIds(new Set())}
               onBatchBookmark={handleBatchBookmark}
@@ -356,6 +425,7 @@ export function App() {
         {view === "library" && (
           <LibraryView
             settings={settings}
+            monitors={monitors}
             bookmarks={bookmarks}
             downloads={downloads}
             followedUsers={followedUsers}
@@ -365,6 +435,11 @@ export function App() {
             onToggleBookmark={handleToggleBookmark}
             onDownload={handleDownload}
             onQuickApply={(wp) => setApplyTarget(wp)}
+            onApplyDirect={(wp, monitorId) =>
+              void handleApplyWallpaper(wp, monitorId, settings.autoWallpaperFitMode)
+            }
+            onCopyImage={handleCopyImage}
+            onCopyLink={handleCopyLink}
             onRefreshBookmarks={refreshBookmarks}
             onFollowedChange={setFollowedUsers}
             onToast={showToast}
@@ -394,6 +469,7 @@ export function App() {
           onClose={() => setLightboxState(null)}
           onToggleBookmark={handleToggleBookmark}
           onDownload={handleDownload}
+          onCopyImage={handleCopyImage}
           onOpenApply={(wp) => setApplyTarget(wp)}
           onSearchTag={(q) => handleSubmitSearch(q)}
           onSearchColor={(hex) => {
