@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { formatFileSize, getAspectRatio } from "../lib/presets";
 import { proxyImageUrl } from "../lib/tauri";
+import { OverlayScrollbar } from "./OverlayScrollbar";
 import type { AppSettings, MonitorInfo, WallpaperDto } from "../types";
 
 interface MasonryGridProps {
@@ -27,6 +28,10 @@ interface MasonryGridProps {
   downloadedIds: Set<string>;
   selectedIds: Set<string>;
   emptyText?: string;
+  immersiveTop?: boolean;
+  scrollbarTopOffset?: number;
+  onCardHoverEnter?: (wp: WallpaperDto) => void;
+  onCardHoverLeave?: (wp: WallpaperDto) => void;
   onRetry: () => void;
   onLoadMore: () => void;
   onOpen: (wp: WallpaperDto, index: number) => void;
@@ -55,10 +60,10 @@ function useContainerColumns(
     const el = ref.current;
     if (!el) return;
     const calc = (w: number) => {
-      if (w >= 1680) return 6;
-      if (w >= 1320) return 5;
-      if (w >= 960) return 4;
-      if (w >= 640) return 3;
+      if (w >= 1800) return 6;
+      if (w >= 1240) return 5;
+      if (w >= 900) return 4;
+      if (w >= 600) return 3;
       return 2;
     };
     setCols(calc(el.clientWidth));
@@ -85,6 +90,10 @@ export function MasonryGrid({
   downloadedIds,
   selectedIds,
   emptyText = "暂无符合条件的壁纸",
+  immersiveTop = false,
+  scrollbarTopOffset = 4,
+  onCardHoverEnter,
+  onCardHoverLeave,
   onRetry,
   onLoadMore,
   onOpen,
@@ -186,13 +195,14 @@ export function MasonryGrid({
   const selectionMode = selectedIds.size > 0;
 
   return (
-    <div
-      className="masonry-scroll"
-      ref={wrapRef}
-      onScroll={() => {
-        if (ctxMenu) setCtxMenu(null);
-      }}
-    >
+    <div className="masonry-viewport">
+      <div
+        className={`masonry-scroll ${immersiveTop ? "explore-grid" : ""}`}
+        ref={wrapRef}
+        onScroll={() => {
+          if (ctxMenu) setCtxMenu(null);
+        }}
+      >
       {selectionMode && (
         <div className="selection-bar">
           <span>已选择 {selectedIds.size} 张</span>
@@ -237,6 +247,8 @@ export function MasonryGrid({
                 onToggleBookmark={() => onToggleBookmark(wp)}
                 onDownload={() => onDownload(wp)}
                 onQuickApply={() => onQuickApply(wp)}
+                onHoverEnter={() => onCardHoverEnter?.(wp)}
+                onHoverLeave={() => onCardHoverLeave?.(wp)}
               />
             ))}
           </div>
@@ -343,6 +355,12 @@ export function MasonryGrid({
           </button>
         </div>
       )}
+      </div>
+      <OverlayScrollbar
+        scrollRef={wrapRef}
+        topOffset={scrollbarTopOffset}
+        contentDep={items.length * 10 + cols}
+      />
     </div>
   );
 }
@@ -360,6 +378,8 @@ interface WallpaperCardProps {
   onToggleBookmark: () => void;
   onDownload: () => void;
   onQuickApply: () => void;
+  onHoverEnter?: () => void;
+  onHoverLeave?: () => void;
 }
 
 function WallpaperCard({
@@ -375,6 +395,8 @@ function WallpaperCard({
   onToggleBookmark,
   onDownload,
   onQuickApply,
+  onHoverEnter,
+  onHoverLeave,
 }: WallpaperCardProps) {
   const [fallback, setFallback] = useState(false);
   const rawSrc = fallback
@@ -396,6 +418,8 @@ function WallpaperCard({
       style={{ aspectRatio: String(ratio), backgroundColor: placeholderBg }}
       onClick={onOpen}
       onContextMenu={onContextMenu}
+      onMouseEnter={onHoverEnter}
+      onMouseLeave={onHoverLeave}
     >
       <img
         src={src}
@@ -444,21 +468,24 @@ function WallpaperCard({
       </div>
 
       {!selectionMode && (
-        <div className="card-hover-bar" onClick={(e) => e.stopPropagation()}>
-          <button onClick={onQuickApply} title="设为壁纸">
-            <Monitor size={14} />
-          </button>
-          <button onClick={onDownload} title="下载原图">
-            <Download size={14} />
-          </button>
-          <button
-            className={isBookmarked ? "active-bookmark" : ""}
-            onClick={onToggleBookmark}
-            title={isBookmarked ? "取消收藏" : "收藏"}
-          >
-            {isBookmarked ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
-          </button>
-        </div>
+        <>
+          <div className="card-bottom-vignette" aria-hidden="true" />
+          <div className="card-hover-bar" onClick={(e) => e.stopPropagation()}>
+            <button onClick={onQuickApply} title="设为壁纸">
+              <Monitor size={14} />
+            </button>
+            <button onClick={onDownload} title="下载原图">
+              <Download size={14} />
+            </button>
+            <button
+              className={isBookmarked ? "active-bookmark" : ""}
+              onClick={onToggleBookmark}
+              title={isBookmarked ? "取消收藏" : "收藏"}
+            >
+              {isBookmarked ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
+            </button>
+          </div>
+        </>
       )}
     </article>
   );

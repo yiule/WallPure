@@ -15,6 +15,7 @@ interface FilterSidebarProps {
   monitors: MonitorInfo[];
   onChange: (next: SearchFilter) => void;
   onReset: () => void;
+  onClose: () => void;
 }
 
 export function FilterSidebar({
@@ -24,9 +25,8 @@ export function FilterSidebar({
   monitors,
   onChange,
   onReset,
+  onClose,
 }: FilterSidebarProps) {
-  if (!open) return null;
-
   const exactMode = filter.resolutions.trim().length > 0;
   const resText = exactMode ? filter.resolutions : filter.atleast;
 
@@ -47,14 +47,30 @@ export function FilterSidebar({
   };
 
   return (
-    <aside className="filter-sidebar">
-      <div className="sidebar-header">
-        <h2>筛选条件</h2>
-        <button className="ghost-btn" onClick={onReset}>
-          <RotateCcw size={13} />
-          <span>重置</span>
-        </button>
-      </div>
+    <>
+      <div
+        className={`filter-drawer-backdrop ${open ? "open" : ""}`}
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <aside className={`filter-sidebar ${open ? "open" : ""}`} aria-hidden={!open}>
+        <div className="sidebar-header">
+          <h2>筛选条件</h2>
+          <div className="sidebar-header-actions">
+            <button className="ghost-btn" onClick={onReset}>
+              <RotateCcw size={13} />
+              <span>重置</span>
+            </button>
+            <button
+              className="icon-btn"
+              onClick={onClose}
+              title="收起 (S / Esc)"
+              aria-label="收起筛选栏"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
 
       <div className="sidebar-scroll">
         <section className="filter-section">
@@ -255,5 +271,6 @@ export function FilterSidebar({
         </section>
       </div>
     </aside>
+    </>
   );
 }

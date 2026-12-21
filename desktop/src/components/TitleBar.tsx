@@ -38,6 +38,9 @@ interface TitleBarProps {
   onMatchMonitor: (resolution: string) => void;
   searchHistory: string[];
   onRemoveHistory: (q: string) => void;
+  zenMode: boolean;
+  zenRevealed: boolean;
+  onEngagedChange?: (engaged: boolean) => void;
 }
 
 const SYNTAX_SNIPPETS = [
@@ -65,6 +68,9 @@ export function TitleBar({
   onMatchMonitor,
   searchHistory,
   onRemoveHistory,
+  zenMode,
+  zenRevealed,
+  onEngagedChange,
 }: TitleBarProps) {
   const [focused, setFocused] = useState(false);
   const [showRangeMenu, setShowRangeMenu] = useState(false);
@@ -131,24 +137,49 @@ export function TitleBar({
     inputRef.current?.focus();
   };
 
+  const engaged = focused || showRangeMenu || sidebarOpen;
+
+  useEffect(() => {
+    onEngagedChange?.(engaged);
+  }, [engaged, onEngagedChange]);
+
   const showDropdown =
     focused && (suggestions.length > 0 || (!query.trim() && searchHistory.length > 0));
   const currentRangeLabel =
     TOP_RANGES.find((r) => r.value === filter.topRange)?.label ?? filter.topRange;
+  const exploreSortTabs = SORTING_TABS.filter((t) => t.value !== "favorites");
+  const isMonitorMatched =
+    primaryMonitor != null &&
+    (filter.resolutions === `${primaryMonitor.width}x${primaryMonitor.height}` ||
+      filter.atleast === `${primaryMonitor.width}x${primaryMonitor.height}`);
 
   return (
-    <header className="topbar" data-tauri-drag-region>
+    <header
+      className={`topbar ${engaged ? "engaged" : ""} ${
+        zenMode ? (zenRevealed ? "zen-revealed" : "zen-hidden") : ""
+      }`}
+      data-tauri-drag-region
+    >
       <div className="topbar-left" data-tauri-drag-region>
         {view === "explore" && (
           <button
-            className="icon-btn"
+            className={`icon-btn ${sidebarOpen ? "active" : ""}`}
             onClick={onToggleSidebar}
-            title={sidebarOpen ? "收起筛选栏 (B)" : "展开筛选栏 (B)"}
+            title={
+              sidebarOpen
+                ? "收起筛选栏 (S)"
+                : activeFilterCount > 0
+                  ? `展开筛选栏 · 已启用 ${activeFilterCount} 项筛选 (S)`
+                  : "展开筛选栏 (S)"
+            }
             aria-label="切换筛选栏"
           >
             {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeft size={16} />}
             {!sidebarOpen && activeFilterCount > 0 && (
-              <span className="filter-dot">{activeFilterCount}</span>
+              <span
+                className="filter-dot-mini"
+                aria-label={`已启用 ${activeFilterCount} 项筛选`}
+              />
             )}
           </button>
         )}
@@ -180,21 +211,13 @@ export function TitleBar({
             <Bookmark size={14} />
             <span>收藏</span>
           </button>
-          <button
-            className={`nav-pill ${view === "settings" ? "active" : ""}`}
-            onClick={() => onViewChange("settings")}
-            title="设置"
-          >
-            <Settings size={14} />
-            <span>设置</span>
-          </button>
         </nav>
 
         {view === "explore" && (
           <>
             <span className="bar-divider" aria-hidden="true" />
             <div className="sort-tabs inline">
-              {SORTING_TABS.map((t) => (
+              {exploreSortTabs.map((t) => (
                 <button
                   key={t.value}
                   className={`sort-tab compact ${filter.sorting === t.value ? "active" : ""}`}
@@ -257,6 +280,13 @@ export function TitleBar({
               value={query}
               onFocus={() => setFocused(true)}
               onChange={(e) => onQueryChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setFocused(false);
+                  inputRef.current?.blur();
+                }
+              }}
               placeholder="搜标签 / 中文联想 (Ctrl+K)"
             />
             {query && (
@@ -348,21 +378,23 @@ export function TitleBar({
 
         {view === "explore" && primaryMonitor && (
           <button
-            className={`chip-btn compact ${
-              filter.resolutions === `${primaryMonitor.width}x${primaryMonitor.height}` ||
-              filter.atleast === `${primaryMonitor.width}x${primaryMonitor.height}`
-                ? "active"
-                : ""
-            }`}
+            className={`icon-btn ${isMonitorMatched ? "active" : ""}`}
             onClick={() => onMatchMonitor(`${primaryMonitor.width}x${primaryMonitor.height}`)}
             title={`一键匹配主屏分辨率 ${primaryMonitor.width}x${primaryMonitor.height}`}
+            aria-label={`一键匹配主屏分辨率 ${primaryMonitor.width}x${primaryMonitor.height}`}
           >
-            <Monitor size={12} />
-            <span className="tabular">
-              {primaryMonitor.width}x{primaryMonitor.height}
-            </span>
+            <Monitor size={15} />
           </button>
         )}
+
+        <button
+          className={`icon-btn ${view === "settings" ? "active" : ""}`}
+          onClick={() => onViewChange("settings")}
+          title="设置"
+          aria-label="设置"
+        >
+          <Settings size={15} />
+        </button>
 
         {isTauri && (
           <div className="window-controls">

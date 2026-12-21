@@ -43,6 +43,8 @@ interface LibraryViewProps {
   onRefreshBookmarks: () => void;
   onFollowedChange: (users: FollowedUser[]) => void;
   onToast: (msg: string) => void;
+  onCardHoverEnter?: (wp: WallpaperDto) => void;
+  onCardHoverLeave?: (wp: WallpaperDto) => void;
 }
 
 export function LibraryView({
@@ -63,6 +65,8 @@ export function LibraryView({
   onRefreshBookmarks,
   onFollowedChange,
   onToast,
+  onCardHoverEnter,
+  onCardHoverLeave,
 }: LibraryViewProps) {
   const [tab, setTab] = useState<"bookmarks" | "collections" | "downloads">("bookmarks");
   const [search, setSearch] = useState("");
@@ -188,6 +192,8 @@ export function LibraryView({
           onClearSelection={() => {}}
           onBatchBookmark={() => {}}
           onBatchDownload={() => {}}
+          onCardHoverEnter={onCardHoverEnter}
+          onCardHoverLeave={onCardHoverLeave}
         />
       </div>
     );
@@ -264,7 +270,7 @@ export function LibraryView({
             bookmarkedIds={bookmarkedIds}
             downloadedIds={downloadedIds}
             selectedIds={new Set()}
-            emptyText="还没有本地书签，在浏览或预览时按 S 或点击收藏按钮添加"
+            emptyText="还没有本地书签，在预览时按 S 或点击卡片收藏按钮添加"
             onRetry={() => {}}
             onLoadMore={() => {}}
             onOpen={(_, idx) => onOpenLightbox(filteredBookmarks, idx)}
@@ -278,6 +284,8 @@ export function LibraryView({
             onClearSelection={() => {}}
             onBatchBookmark={() => {}}
             onBatchDownload={() => {}}
+            onCardHoverEnter={onCardHoverEnter}
+            onCardHoverLeave={onCardHoverLeave}
           />
         </>
       )}

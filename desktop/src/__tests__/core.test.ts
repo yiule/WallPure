@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { applySuggestion, suggestTags, translateIfExact } from "../lib/tagDictionary";
-import { buildQueryParams, defaultFilter, formatCount, formatFileSize } from "../lib/presets";
+import {
+  buildQueryParams,
+  countActiveFilters,
+  defaultFilter,
+  formatCount,
+  formatFileSize,
+} from "../lib/presets";
+import { isTextInputTarget, shouldBlockShortcut } from "../lib/shortcuts";
 import { proxyImageUrl } from "../lib/tauri";
 import type { BookmarkEntry } from "../types";
 
@@ -90,5 +97,87 @@ describe("formatters & bookmark interop", () => {
     const raw = "https://th.wallhaven.cc/orig/ab/ab12cd.jpg";
     expect(proxyImageUrl(raw)).toBe(raw);
     expect(proxyImageUrl("")).toBe("");
+  });
+});
+
+describe("immersive gallery helpers", () => {
+  it("counts non-default filter conditions including purity and sort order", () => {
+    const base = defaultFilter(false);
+    expect(countActiveFilters(base)).toBe(0);
+    expect(countActiveFilters({ ...base, sfw: false })).toBe(1);
+    expect(countActiveFilters({ ...base, order: "asc" })).toBe(1);
+    expect(
+      countActiveFilters({
+        ...base,
+        aiArtFilter: true,
+        ratios: ["16x9"],
+        atleast: "2560x1440",
+        colorHex: "38bdf8",
+      })
+    ).toBe(4);
+  });
+
+  it("blocks Space/S/F/Tab shortcuts while typing inside form controls", () => {
+    const makeEl = (
+      tagName: string,
+      opts: { type?: string; isContentEditable?: boolean; ceAttr?: string | null } = {}
+    ) =>
+      ({
+        tagName,
+        type: opts.type ?? "",
+        isContentEditable: opts.isContentEditable ?? false,
+        getAttribute: (name: string) => (name === "contenteditable" ? opts.ceAttr ?? null : null),
+        closest: () => null,
+      }) as unknown as EventTarget;
+
+    const textInput = makeEl("INPUT", { type: "text" });
+    const textarea = makeEl("TEXTAREA");
+    const select = makeEl("SELECT");
+    const editable = makeEl("DIV", { isContentEditable: true, ceAttr: "true" });
+    const checkbox = makeEl("INPUT", { type: "checkbox" });
+    const body = makeEl("BODY");
+
+    for (const el of [textInput, textarea, select, editable]) {
+      expect(isTextInputTarget(el)).toBe(true);
+      expect(
+        shouldBlockShortcut({ ctrlKey: false, metaKey: false, altKey: false, target: el }, "alpha", el)
+      ).toBe(true);
+      expect(
+        shouldBlockShortcut({ ctrlKey: false, metaKey: false, altKey: false, target: el }, "tab", el)
+      ).toBe(true);
+      expect(
+        shouldBlockShortcut({ ctrlKey: false, metaKey: false, altKey: false, target: el }, "space", el)
+      ).toBe(true);
+    }
+
+    expect(isTextInputTarget(checkbox)).toBe(false);
+    expect(
+      shouldBlockShortcut(
+        { ctrlKey: false, metaKey: false, altKey: false, target: checkbox },
+        "space",
+        checkbox
+      )
+    ).toBe(true);
+    expect(
+      shouldBlockShortcut(
+        { ctrlKey: false, metaKey: false, altKey: false, target: checkbox },
+        "tab",
+        checkbox
+      )
+    ).toBe(true);
+    expect(
+      shouldBlockShortcut(
+        { ctrlKey: false, metaKey: false, altKey: false, target: checkbox },
+        "alpha",
+        checkbox
+      )
+    ).toBe(false);
+
+    expect(
+      shouldBlockShortcut({ ctrlKey: false, metaKey: false, altKey: false, target: body }, "space", body)
+    ).toBe(false);
+    expect(
+      shouldBlockShortcut({ ctrlKey: true, metaKey: false, altKey: false, target: body }, "alpha", body)
+    ).toBe(true);
   });
 });

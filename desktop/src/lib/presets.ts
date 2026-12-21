@@ -118,7 +118,8 @@ export function getAspectRatio(wp: WallpaperDto): number {
 export function countActiveFilters(filter: SearchFilter): number {
   let count = 0;
   if (!(filter.general && filter.anime && filter.people)) count++;
-  if (filter.sketchy || filter.nsfw) count++;
+  if (!filter.sfw || filter.sketchy || filter.nsfw) count++;
+  if (filter.order !== "desc") count++;
   if (filter.colorHex) count++;
   if (filter.aiArtFilter) count++;
   if (filter.atleast.trim() || filter.resolutions.trim()) count++;

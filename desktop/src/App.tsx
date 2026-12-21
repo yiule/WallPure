@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, proxyImageUrl } from "./lib/tauri";
 import { countActiveFilters, defaultFilter } from "./lib/presets";
 import { translateIfExact } from "./lib/tagDictionary";
+import { shouldBlockShortcut } from "./lib/shortcuts";
 import { TitleBar, type ActiveView } from "./components/TitleBar";
 import { FilterSidebar } from "./components/FilterSidebar";
 import { MasonryGrid } from "./components/MasonryGrid";
 import { LightboxModal } from "./components/LightboxModal";
+import { QuickLookOverlay } from "./components/QuickLookOverlay";
 import { MonitorApplyPopover } from "./components/MonitorApplyPopover";
 import { LibraryView } from "./components/LibraryView";
 import { SettingsView } from "./components/SettingsView";
@@ -54,7 +56,11 @@ export function App() {
   const [defaultDownloadDir, setDefaultDownloadDir] = useState("");
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [view, setView] = useState<ActiveView>("explore");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
+  const [zenTopReveal, setZenTopReveal] = useState(false);
+  const [topbarEngaged, setTopbarEngaged] = useState(false);
+  const [quickLookWp, setQuickLookWp] = useState<WallpaperDto | null>(null);
 
   const [queryInput, setQueryInput] = useState("");
   const [filter, setFilter] = useState<SearchFilter>(() => defaultFilter(false));
@@ -81,11 +87,32 @@ export function App() {
   const toastTimer = useRef<number | null>(null);
   const fetchSeq = useRef(0);
   const firstFetchDone = useRef(false);
+  const hoveredWpRef = useRef<WallpaperDto | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  const handleViewChange = useCallback((nextView: ActiveView) => {
+    setView(nextView);
+    if (nextView !== "explore") {
+      setZenMode(false);
+      setZenTopReveal(false);
+      setSidebarOpen(false);
+      hoveredWpRef.current = null;
+    }
+  }, []);
+
+  const handleCardHoverEnter = useCallback((wp: WallpaperDto) => {
+    hoveredWpRef.current = wp;
+  }, []);
+
+  const handleCardHoverLeave = useCallback((wp: WallpaperDto) => {
+    if (hoveredWpRef.current?.id === wp.id) {
+      hoveredWpRef.current = null;
+    }
   }, []);
 
   // Theme & Windows DWM dark frame sync
@@ -102,19 +129,99 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, [settings.themeMode]);
 
-  // Global shortcut: B toggles filter sidebar
+  // Zen mode top-edge hover reveal (<= 8px from top edge)
+  useEffect(() => {
+    if (!zenMode) {
+      setZenTopReveal(false);
+      return;
+    }
+    const onMove = (e: MouseEvent) => {
+      if (e.clientY <= 8) {
+        setZenTopReveal(true);
+      } else if (e.clientY > 60 && !topbarEngaged && !sidebarOpen) {
+        setZenTopReveal(false);
+      }
+    };
+    window.addEventListener("mousemove", onMove, { passive: true });
+    return () => window.removeEventListener("mousemove", onMove);
+  }, [zenMode, topbarEngaged, sidebarOpen]);
+
+  // Unified desktop shortcuts: S (filter drawer), Tab/F (zen mode), Space (quick look), Esc (layer close)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (lightboxState || applyTarget) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "b") {
-        setSidebarOpen((v) => !v);
+
+      if (e.key === "Escape") {
+        if (quickLookWp) {
+          e.preventDefault();
+          setQuickLookWp(null);
+          return;
+        }
+        if (sidebarOpen) {
+          const active = document.activeElement as HTMLElement | null;
+          if (active?.closest(".filter-sidebar")) {
+            active.blur();
+          }
+          setSidebarOpen(false);
+          return;
+        }
+        if (zenMode) {
+          setZenMode(false);
+          setZenTopReveal(false);
+          return;
+        }
+        return;
+      }
+
+      if (e.code === "Space" || e.key === " ") {
+        if (e.repeat || shouldBlockShortcut(e, "space")) return;
+        if (quickLookWp) {
+          e.preventDefault();
+          setQuickLookWp(null);
+        } else if (hoveredWpRef.current) {
+          e.preventDefault();
+          setQuickLookWp(hoveredWpRef.current);
+        }
+        return;
+      }
+
+      if (quickLookWp) return;
+
+      const lower = e.key.toLowerCase();
+      if (view === "explore" && lower === "s") {
+        if (shouldBlockShortcut(e, "alpha")) return;
+        e.preventDefault();
+        setSidebarOpen((prev) => {
+          const next = !prev;
+          if (next && zenMode) {
+            setZenMode(false);
+            setZenTopReveal(false);
+          }
+          return next;
+        });
+        return;
+      }
+
+      if (view === "explore" && (e.key === "Tab" || lower === "f")) {
+        const keyType = e.key === "Tab" ? "tab" : "alpha";
+        if (shouldBlockShortcut(e, keyType)) return;
+        e.preventDefault();
+        setZenMode((prev) => {
+          const next = !prev;
+          if (next) {
+            setSidebarOpen(false);
+            setZenTopReveal(false);
+            showToast("已进入纯享模式 · 按 Tab / F / Esc 退出");
+          } else {
+            setZenTopReveal(false);
+          }
+          return next;
+        });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [lightboxState, applyTarget]);
+  }, [lightboxState, applyTarget, quickLookWp, sidebarOpen, zenMode, view, showToast]);
 
   // Initial load from Rust backend
   useEffect(() => {
@@ -348,10 +455,10 @@ export function App() {
   void proxyImageUrl;
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${zenMode ? "zen-mode" : ""}`}>
       <TitleBar
         view={view}
-        onViewChange={setView}
+        onViewChange={handleViewChange}
         query={queryInput}
         onQueryChange={setQueryInput}
         onSubmitSearch={handleSubmitSearch}
@@ -363,11 +470,20 @@ export function App() {
           setFilter((prev) => ({ ...prev, topRange }))
         }
         sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleSidebar={() =>
+          setSidebarOpen((prev) => {
+            const next = !prev;
+            if (next && zenMode) {
+              setZenMode(false);
+              setZenTopReveal(false);
+            }
+            return next;
+          })
+        }
         activeFilterCount={activeFilters}
         monitors={monitors}
         onMatchMonitor={(res) => {
-          setView("explore");
+          handleViewChange("explore");
           setFilter((prev) => ({
             ...prev,
             atleast: prev.atleast === res ? "" : res,
@@ -376,6 +492,9 @@ export function App() {
         }}
         searchHistory={searchHistory}
         onRemoveHistory={async (q) => setSearchHistory(await api.removeSearchHistory(q))}
+        zenMode={zenMode}
+        zenRevealed={zenTopReveal}
+        onEngagedChange={setTopbarEngaged}
       />
 
       <main className="app-body">
@@ -391,6 +510,7 @@ export function App() {
                 setQueryInput("");
                 setFilter(defaultFilter(settings.aiArtFilterDefault));
               }}
+              onClose={() => setSidebarOpen(false)}
             />
             <MasonryGrid
               items={items}
@@ -403,6 +523,10 @@ export function App() {
               bookmarkedIds={bookmarkedIds}
               downloadedIds={downloadedIds}
               selectedIds={selectedIds}
+              immersiveTop
+              scrollbarTopOffset={zenMode ? 4 : 54}
+              onCardHoverEnter={handleCardHoverEnter}
+              onCardHoverLeave={handleCardHoverLeave}
               onRetry={() => void loadExplorePage(items.length === 0 ? 1 : page + 1, filter, seed)}
               onLoadMore={() => void loadExplorePage(page + 1, filter, seed)}
               onOpen={(_, idx) => setLightboxState({ list: items, index: idx })}
@@ -443,6 +567,8 @@ export function App() {
             onRefreshBookmarks={refreshBookmarks}
             onFollowedChange={setFollowedUsers}
             onToast={showToast}
+            onCardHoverEnter={handleCardHoverEnter}
+            onCardHoverLeave={handleCardHoverLeave}
           />
         )}
 
@@ -477,6 +603,10 @@ export function App() {
             setFilter((prev) => ({ ...prev, colorHex: hex.replace(/^#/, ""), sorting: "toplist" }));
           }}
         />
+      )}
+
+      {quickLookWp && (
+        <QuickLookOverlay wallpaper={quickLookWp} onClose={() => setQuickLookWp(null)} />
       )}
 
       {applyTarget && (
