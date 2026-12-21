@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude sensitive settings (API key, proxy credentials) from cloud backups -->
+    <exclude domain="file" path="datastore/wallpure_settings.preferences_pb" />
+</full-backup-content>
