@@ -208,7 +208,7 @@ class NetworkProvider(
                         error("仓库暂无已发布的 Release 版本")
                     }
                     if (!response.isSuccessful) {
-                        error("GitHub API 返回异常（HTTP ${response.code}）")
+                        return@use checkLatestReleaseViaRedirect(currentVersion)
                     }
                     val body = response.body?.string().orEmpty()
                     val obj = json.parseToJsonElement(body).jsonObject
@@ -233,6 +233,27 @@ class NetworkProvider(
                 }
             }
         }
+
+    private fun checkLatestReleaseViaRedirect(currentVersion: String): ReleaseUpdateInfo {
+        val headReq = Request.Builder()
+            .url("https://github.com/yiule/WallPure/releases/latest")
+            .head()
+            .build()
+        return getOkHttpClient().newCall(headReq).execute().use { resp ->
+            val finalUrl = resp.request.url.toString()
+            val tag = VersionComparator.parseTagFromReleaseUrl(finalUrl)
+                ?: error("仓库暂无已发布的 Release 版本")
+            val latest = tag.trimStart('v', 'V')
+            ReleaseUpdateInfo(
+                currentVersion = currentVersion,
+                latestVersion = latest.ifBlank { tag },
+                hasUpdate = latest.isNotBlank() && VersionComparator.isNewer(currentVersion, latest),
+                releaseUrl = "https://github.com/yiule/WallPure/releases/tag/$tag",
+                releaseNotes = "已通过 GitHub 页面直连完成版本检测（API 当前限流），点击前往下载查看完整更新说明。",
+                publishedAt = ""
+            )
+        }
+    }
 
     companion object {
         const val BASE_URL = "https://wallhaven.cc/api/v1/"

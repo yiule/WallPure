@@ -181,22 +181,64 @@ impl WallhavenClient {
         false
     }
 
+    pub fn parse_release_tag_from_url(url: &str) -> Option<String> {
+        let marker = "/releases/tag/";
+        let idx = url.find(marker)?;
+        let rest = &url[idx + marker.len()..];
+        let tag = rest
+            .split(['?', '#', '/'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if tag.is_empty() {
+            None
+        } else {
+            Some(tag.to_string())
+        }
+    }
+
+    async fn check_latest_release_via_redirect(
+        client: &Client,
+        current: String,
+    ) -> Result<ReleaseUpdateInfo, String> {
+        let resp = client
+            .head("https://github.com/yiule/WallPure/releases/latest")
+            .send()
+            .await
+            .map_err(|e| format!("检查更新失败: {e}"))?;
+        let final_url = resp.url().as_str().to_string();
+        let Some(tag) = Self::parse_release_tag_from_url(&final_url) else {
+            return Err("仓库暂无已发布的 Release 版本".to_string());
+        };
+        let latest = tag.trim_start_matches(['v', 'V']).to_string();
+        Ok(ReleaseUpdateInfo {
+            hasUpdate: !latest.is_empty() && Self::is_newer_version(&current, &latest),
+            currentVersion: current,
+            latestVersion: if latest.is_empty() { tag.clone() } else { latest },
+            releaseUrl: format!("https://github.com/yiule/WallPure/releases/tag/{tag}"),
+            releaseNotes: "已通过 GitHub 页面直连完成版本检测（API 当前限流），点击前往下载查看完整更新说明。".to_string(),
+            publishedAt: String::new(),
+        })
+    }
+
     pub async fn check_latest_release(
         &self,
         settings: &AppSettings,
     ) -> Result<ReleaseUpdateInfo, String> {
         let (client, _) = self.build_http_client(settings)?;
+        let current = env!("CARGO_PKG_VERSION").to_string();
         let resp = client
             .get("https://api.github.com/repos/yiule/WallPure/releases/latest")
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
             .map_err(|e| format!("检查更新失败: {e}"))?;
-        if resp.status().as_u16() == 404 {
+        let status = resp.status().as_u16();
+        if status == 404 {
             return Err("仓库暂无已发布的 Release 版本".to_string());
         }
         if !resp.status().is_success() {
-            return Err(format!("GitHub API 返回异常（HTTP {}）", resp.status().as_u16()));
+            return Self::check_latest_release_via_redirect(&client, current).await;
         }
         let body = resp
             .text()
@@ -205,7 +247,6 @@ impl WallhavenClient {
         let val: serde_json::Value =
             serde_json::from_str(&body).map_err(|e| format!("解析更新信息失败: {e}"))?;
 
-        let current = env!("CARGO_PKG_VERSION").to_string();
         let tag = val
             .get("tag_name")
             .and_then(|v| v.as_str())

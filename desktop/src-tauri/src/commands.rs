@@ -880,6 +880,18 @@ mod tests {
         assert!(WallhavenClient::is_newer_version("1.0.2", "2.0.0-beta.1"));
         assert!(!WallhavenClient::is_newer_version("1.0.2", "v1.0.2"));
         assert!(!WallhavenClient::is_newer_version("1.1.0", "1.0.9"));
+        assert_eq!(
+            WallhavenClient::parse_release_tag_from_url("https://github.com/yiule/WallPure/releases/tag/v1.0.2"),
+            Some("v1.0.2".to_string())
+        );
+        assert_eq!(
+            WallhavenClient::parse_release_tag_from_url("https://github.com/yiule/WallPure/releases/tag/v1.1.0?tab=readme"),
+            Some("v1.1.0".to_string())
+        );
+        assert_eq!(
+            WallhavenClient::parse_release_tag_from_url("https://github.com/yiule/WallPure/releases"),
+            None
+        );
     }
 
     #[test]

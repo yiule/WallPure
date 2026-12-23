@@ -45,5 +45,14 @@ class UtilityTests {
         assertTrue(VersionComparator.isNewer("1.0.2", "2.0.0-beta.1"))
         assertFalse(VersionComparator.isNewer("1.0.2", "v1.0.2"))
         assertFalse(VersionComparator.isNewer("1.1.0", "1.0.9"))
+        assertEquals(
+            "v1.0.2",
+            VersionComparator.parseTagFromReleaseUrl("https://github.com/yiule/WallPure/releases/tag/v1.0.2")
+        )
+        assertEquals(
+            "v1.1.0",
+            VersionComparator.parseTagFromReleaseUrl("https://github.com/yiule/WallPure/releases/tag/v1.1.0?tab=readme")
+        )
+        assertNull(VersionComparator.parseTagFromReleaseUrl("https://github.com/yiule/WallPure/releases"))
     }
 }
