@@ -4176,7 +4176,7 @@ dependencies = [
 
 [[package]]
 name = "wallpure-desktop"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "dirs 6.0.0",
  "futures-util",

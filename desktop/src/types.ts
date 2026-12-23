@@ -151,6 +151,48 @@ export interface AppSettings {
   autoWallpaperMonitorId: string | null;
   autoWallpaperFitMode: FitMode;
   autoWallpaperPaused: boolean;
+  blockedTerms: string[];
+  globalNextWallpaperHotkey: boolean;
+  autoWallpaperPerMonitor: boolean;
+  autoWallpaperMonitorRules: MonitorAutoRule[];
+  webdavUrl: string;
+  webdavUsername: string;
+  webdavPassword: string;
+}
+
+export interface MonitorAutoRule {
+  monitorId: string;
+  enabled: boolean;
+  source: "toplist" | "bookmarks" | "custom";
+  query: string;
+  ratioMode: "auto" | "landscape" | "portrait" | "any";
+  fitMode: FitMode;
+}
+
+export interface WebDavSyncResult {
+  addedBookmarks: number;
+  addedPresets: number;
+  addedBlocked: number;
+  totalBookmarks: number;
+  totalPresets: number;
+  totalBlocked: number;
+  message: string;
+}
+
+export interface FilterPreset {
+  id: string;
+  name: string;
+  filter: SearchFilter;
+  createdAt: number;
+}
+
+export interface ReleaseUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseNotes: string;
+  publishedAt: string;
 }
 
 export interface ConnectivityResult {

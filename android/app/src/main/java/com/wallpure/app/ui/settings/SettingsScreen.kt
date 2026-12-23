@@ -1,5 +1,7 @@
 package com.wallpure.app.ui.settings
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -74,8 +76,10 @@ import com.wallpure.app.data.local.FilenamePattern
 import com.wallpure.app.data.local.ProxyType
 import com.wallpure.app.data.local.ThemeMode
 import com.wallpure.app.data.local.WallpaperTarget
+import com.wallpure.app.data.remote.ReleaseUpdateInfo
 import com.wallpure.app.service.AutoWallpaperScheduler
 import com.wallpure.app.util.Formatters
+import com.wallpure.app.widget.NextWallpaperWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -104,6 +108,9 @@ fun SettingsScreen(
 
     var autoQueryDraft by remember(settings.autoWallpaperQuery) { mutableStateOf(settings.autoWallpaperQuery) }
     var cacheBytes by remember { mutableLongStateOf(0L) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         cacheBytes = withContext(Dispatchers.IO) { dirSizeBytes(context.cacheDir) }
@@ -457,6 +464,30 @@ fun SettingsScreen(
                 ) {
                     Text("立即换一张试试")
                 }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val manager = AppWidgetManager.getInstance(context)
+                            if (manager.isRequestPinAppWidgetSupported) {
+                                val provider = ComponentName(context, NextWallpaperWidgetProvider::class.java)
+                                val ok = manager.requestPinAppWidget(provider, null, null)
+                                if (ok) {
+                                    onMessage("请在系统弹窗中确认添加到桌面")
+                                } else {
+                                    onMessage("请在桌面长按空白处 → 小组件中添加「WallPure 一键换壁纸」")
+                                }
+                            } else {
+                                onMessage("当前桌面不支持快捷添加，请长按桌面空白处从「小组件」添加")
+                            }
+                        } else {
+                            onMessage("请长按桌面空白处从「小组件」中添加「WallPure 一键换壁纸」")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("添加桌面一键换壁纸小组件")
+                }
             }
 
             // 5. Network, Proxy & DoH
@@ -543,9 +574,9 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. About
+            // 6. About & Update
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("WallPure v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
                         "无广告 · 无加壳 · 单一 Coil 3 + Telephoto 分块原图渲染引擎 · Material 3 · MediaStore 分区存储。",
@@ -557,6 +588,56 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    checkingUpdate = true
+                                    updateError = null
+                                    val res = container.networkProvider.checkLatestRelease(BuildConfig.VERSION_NAME)
+                                    res.onSuccess { updateInfo = it }
+                                        .onFailure { updateError = it.localizedMessage ?: "检查更新失败" }
+                                    checkingUpdate = false
+                                }
+                            },
+                            enabled = !checkingUpdate,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (checkingUpdate) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text("检查更新")
+                        }
+                        if (updateInfo?.hasUpdate == true) {
+                            Button(
+                                onClick = {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo!!.releaseUrl))
+                                    context.startActivity(intent)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("下载 v${updateInfo!!.latestVersion}")
+                            }
+                        }
+                    }
+                    updateError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    updateInfo?.let { info ->
+                        Text(
+                            text = if (info.hasUpdate) {
+                                "发现新版本 v${info.latestVersion}" +
+                                    if (info.releaseNotes.isNotBlank()) {
+                                        "\n" + info.releaseNotes.lineSequence().take(6).joinToString("\n")
+                                    } else ""
+                            } else {
+                                "当前已是最新版本（v${info.currentVersion}）"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (info.hasUpdate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

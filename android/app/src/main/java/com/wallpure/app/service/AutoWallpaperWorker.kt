@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
@@ -73,6 +74,7 @@ class AutoWallpaperWorker(
 
 object AutoWallpaperScheduler {
     private const val PERIODIC_WORK_NAME = "wallpure_auto_wallpaper"
+    private const val ONE_TIME_WORK_NAME = "wallpure_auto_wallpaper_now"
 
     fun syncSchedule(
         context: Context,
@@ -103,6 +105,10 @@ object AutoWallpaperScheduler {
 
     fun runNow(context: Context) {
         val request = OneTimeWorkRequestBuilder<AutoWallpaperWorker>().build()
-        WorkManager.getInstance(context).enqueue(request)
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            ONE_TIME_WORK_NAME,
+            ExistingWorkPolicy.REPLACE,
+            request
+        )
     }
 }

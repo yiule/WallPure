@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">WallPure</string>
+    <string name="widget_next_wallpaper_label">一键换壁纸</string>
+    <string name="widget_next_wallpaper_short">换壁纸</string>
+    <string name="widget_next_wallpaper_desc">点击直接随机更换下一张 WallPure 壁纸</string>
 </resources>

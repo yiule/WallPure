@@ -2,7 +2,9 @@ package com.wallpure.app
 
 import com.wallpure.app.util.ChineseTagDictionary
 import com.wallpure.app.util.DeepLinkParser
+import com.wallpure.app.util.VersionComparator
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,6 +17,10 @@ class UtilityTests {
         assertTrue(suggestions.any { it.en == "cyberpunk" })
 
         assertEquals("minimalism", ChineseTagDictionary.translateIfExact("极简"))
+        assertEquals("zenless zone zero", ChineseTagDictionary.translateIfExact("绝区零"))
+        assertEquals("sekiro", ChineseTagDictionary.translateIfExact("只狼"))
+        assertEquals("wlop", ChineseTagDictionary.translateIfExact("鬼刀"))
+        assertEquals("film photography", ChineseTagDictionary.translateIfExact("胶片"))
         assertNull(ChineseTagDictionary.translateIfExact("unknown-word"))
 
         assertEquals("dark cyberpunk", ChineseTagDictionary.applySuggestion("dark 赛博", "cyberpunk"))
@@ -30,5 +36,14 @@ class UtilityTests {
         assertEquals("xy89zw", DeepLinkParser.parseWallpaperId("xy89zw"))
         assertNull(DeepLinkParser.parseWallpaperId("https://example.com/image.png"))
         assertNull(DeepLinkParser.parseWallpaperId("not-an-id"))
+    }
+
+    @Test
+    fun versionComparator_detectsNewerReleases() {
+        assertTrue(VersionComparator.isNewer("1.0.2", "v1.0.3"))
+        assertTrue(VersionComparator.isNewer("1.0.2", "1.1.0"))
+        assertTrue(VersionComparator.isNewer("1.0.2", "2.0.0-beta.1"))
+        assertFalse(VersionComparator.isNewer("1.0.2", "v1.0.2"))
+        assertFalse(VersionComparator.isNewer("1.1.0", "1.0.9"))
     }
 }

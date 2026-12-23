@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  Ban,
   Bookmark,
   BookmarkCheck,
   ChevronLeft,
@@ -31,7 +32,8 @@ interface LightboxModalProps {
   onDownload: (wp: WallpaperDto) => void;
   onCopyImage: (wp: WallpaperDto) => void;
   onOpenApply: (wp: WallpaperDto) => void;
-  onSearchTag: (query: string) => void;
+  onSearchTag: (query: string, mode?: "replace" | "append" | "exclude") => void;
+  onBlockTerm?: (term: string) => void;
   onSearchColor: (hex: string) => void;
 }
 
@@ -47,6 +49,7 @@ export function LightboxModal({
   onCopyImage,
   onOpenApply,
   onSearchTag,
+  onBlockTerm,
   onSearchColor,
 }: LightboxModalProps) {
   const wp = items[index];
@@ -282,16 +285,28 @@ export function LightboxModal({
 
           <div className="inspector-body">
             {active.uploader?.username && (
-              <button
-                className="uploader-row"
-                onClick={() => {
-                  onClose();
-                  onSearchTag(`@${active.uploader?.username}`);
-                }}
-              >
-                <span className="uploader-name">{active.uploader.username}</span>
-                <span className="muted">查看作者全部壁纸</span>
-              </button>
+              <div className="uploader-card">
+                <button
+                  className="uploader-row"
+                  onClick={() => {
+                    onClose();
+                    onSearchTag(`@${active.uploader?.username}`, "replace");
+                  }}
+                >
+                  <span className="uploader-name">{active.uploader.username}</span>
+                  <span className="muted">查看作者全部壁纸</span>
+                </button>
+                {onBlockTerm && (
+                  <button
+                    className="icon-btn danger-hover"
+                    onClick={() => onBlockTerm(`@${active.uploader?.username}`)}
+                    title={`永久屏蔽作者 @${active.uploader.username}`}
+                    aria-label="屏蔽该作者"
+                  >
+                    <Ban size={14} />
+                  </button>
+                )}
+              </div>
             )}
 
             <dl className="meta-table">
@@ -366,15 +381,23 @@ export function LightboxModal({
             {active.tags.length > 0 && (
               <div className="inspector-group">
                 <h4>标签</h4>
+                <p className="tag-tip">左键搜索 · Shift 追加 · Alt 排除 · 右键永久屏蔽</p>
                 <div className="chip-row">
                   {active.tags.map((t) => (
                     <button
                       key={t.id}
                       className="chip"
-                      onClick={() => {
+                      onClick={(e) => {
+                        const mode = e.shiftKey ? "append" : e.altKey ? "exclude" : "replace";
                         onClose();
-                        onSearchTag(t.name);
+                        onSearchTag(t.name, mode);
                       }}
+                      onContextMenu={(e) => {
+                        if (!onBlockTerm) return;
+                        e.preventDefault();
+                        onBlockTerm(t.name);
+                      }}
+                      title="左键搜索 / Shift 追加 / Alt 排除 / 右键屏蔽"
                     >
                       {t.name}
                     </button>

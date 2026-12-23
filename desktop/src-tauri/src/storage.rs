@@ -1,4 +1,7 @@
-use crate::models::{AppSettings, BookmarkEntry, DownloadRecord, FollowedUser};
+use crate::models::{
+    AppSettings, BookmarkEntry, DownloadRecord, FilterPreset, FollowedUser, SearchFilter,
+    SyncBundle,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,6 +16,7 @@ pub struct AppStorage {
     downloads: Mutex<Vec<DownloadRecord>>,
     history: Mutex<Vec<String>>,
     followed: Mutex<Vec<FollowedUser>>,
+    presets: Mutex<Vec<FilterPreset>>,
 }
 
 impl AppStorage {
@@ -32,6 +36,8 @@ impl AppStorage {
             Self::read_json(&data_dir.join("history.json")).unwrap_or_default();
         let followed: Vec<FollowedUser> =
             Self::read_json(&data_dir.join("followed.json")).unwrap_or_default();
+        let presets: Vec<FilterPreset> =
+            Self::read_json(&data_dir.join("presets.json")).unwrap_or_default();
 
         Self {
             data_dir,
@@ -40,6 +46,7 @@ impl AppStorage {
             downloads: Mutex::new(downloads),
             history: Mutex::new(history),
             followed: Mutex::new(followed),
+            presets: Mutex::new(presets),
         }
     }
 
@@ -233,6 +240,149 @@ impl AppStorage {
         Self::write_json(&self.data_dir.join("followed.json"), &*guard)?;
         Ok(guard.clone())
     }
+
+    pub fn get_filter_presets(&self) -> Vec<FilterPreset> {
+        self.presets.lock().unwrap().clone()
+    }
+
+    pub fn save_filter_preset(
+        &self,
+        name: &str,
+        filter: SearchFilter,
+    ) -> Result<Vec<FilterPreset>, String> {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err("预设名称不能为空".to_string());
+        }
+        let mut guard = self.presets.lock().unwrap();
+        let now = now_millis();
+        if let Some(pos) = guard.iter().position(|p| p.name.eq_ignore_ascii_case(clean)) {
+            let mut existing = guard.remove(pos);
+            existing.name = clean.to_string();
+            existing.filter = filter;
+            existing.createdAt = now;
+            guard.insert(0, existing);
+        } else {
+            guard.insert(
+                0,
+                FilterPreset {
+                    id: format!("preset_{now}"),
+                    name: clean.to_string(),
+                    filter,
+                    createdAt: now,
+                },
+            );
+        }
+        guard.truncate(30);
+        Self::write_json(&self.data_dir.join("presets.json"), &*guard)?;
+        Ok(guard.clone())
+    }
+
+    pub fn delete_filter_preset(&self, id: &str) -> Result<Vec<FilterPreset>, String> {
+        let mut guard = self.presets.lock().unwrap();
+        guard.retain(|p| p.id != id);
+        Self::write_json(&self.data_dir.join("presets.json"), &*guard)?;
+        Ok(guard.clone())
+    }
+
+    pub fn export_sync_bundle(&self) -> SyncBundle {
+        let bookmarks = self.get_bookmarks();
+        let presets = self.get_filter_presets();
+        let blocked = self.get_settings().blockedTerms;
+        SyncBundle {
+            schemaVersion: 1,
+            updatedAt: now_millis(),
+            bookmarks,
+            presets,
+            blockedTerms: blocked,
+        }
+    }
+
+    pub fn merge_sync_bundle(&self, incoming: SyncBundle) -> Result<(usize, usize, usize), String> {
+        let mut bookmarks = self.bookmarks.lock().unwrap();
+        let mut presets = self.presets.lock().unwrap();
+        let mut settings = self.settings.lock().unwrap();
+
+        let (added_bm, added_pr, added_bl) =
+            merge_sync_collections(&mut bookmarks, &mut presets, &mut settings.blockedTerms, incoming);
+
+        if added_bm > 0 {
+            Self::write_json(&self.data_dir.join("bookmarks.json"), &*bookmarks)?;
+        }
+        if added_pr > 0 {
+            Self::write_json(&self.data_dir.join("presets.json"), &*presets)?;
+        }
+        if added_bl > 0 {
+            Self::write_json(&self.data_dir.join("settings.json"), &*settings)?;
+        }
+        Ok((added_bm, added_pr, added_bl))
+    }
+}
+
+pub fn merge_sync_collections(
+    bookmarks: &mut Vec<BookmarkEntry>,
+    presets: &mut Vec<FilterPreset>,
+    blocked_terms: &mut Vec<String>,
+    incoming: SyncBundle,
+) -> (usize, usize, usize) {
+    let mut added_bm = 0usize;
+    for entry in incoming.bookmarks {
+        if entry.wallpaper.id.trim().is_empty() {
+            continue;
+        }
+        if !bookmarks.iter().any(|b| b.wallpaper.id == entry.wallpaper.id) {
+            bookmarks.push(entry);
+            added_bm += 1;
+        }
+    }
+
+    let mut added_pr = 0usize;
+    for remote in incoming.presets {
+        let name = remote.name.trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(local) = presets.iter_mut().find(|p| p.name.eq_ignore_ascii_case(&name)) {
+            if remote.createdAt > local.createdAt {
+                local.filter = remote.filter;
+                local.createdAt = remote.createdAt;
+                added_pr += 1;
+            }
+        } else {
+            presets.push(FilterPreset {
+                id: if remote.id.trim().is_empty() {
+                    format!("preset_{}", now_millis())
+                } else {
+                    remote.id
+                },
+                name,
+                filter: remote.filter,
+                createdAt: remote.createdAt,
+            });
+            added_pr += 1;
+        }
+    }
+    if added_pr > 0 {
+        presets.sort_by(|a, b| b.createdAt.cmp(&a.createdAt));
+        presets.truncate(30);
+    }
+
+    let mut added_bl = 0usize;
+    for raw in incoming.blockedTerms {
+        let mut clean = raw.trim().trim_start_matches(['+', '-']).trim();
+        if clean.len() >= 2 && clean.starts_with('"') && clean.ends_with('"') {
+            clean = clean[1..clean.len() - 1].trim();
+        }
+        if clean.is_empty() {
+            continue;
+        }
+        if !blocked_terms.iter().any(|b| b.eq_ignore_ascii_case(clean)) {
+            blocked_terms.push(clean.to_string());
+            added_bl += 1;
+        }
+    }
+
+    (added_bm, added_pr, added_bl)
 }
 
 pub fn dir_size_bytes(dir: &Path) -> u64 {

@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import { applySuggestion, suggestTags, translateIfExact } from "../lib/tagDictionary";
 import {
   buildQueryParams,
+  composeTagQuery,
   countActiveFilters,
   defaultFilter,
   formatCount,
   formatFileSize,
+  normalizeBlockedTerm,
 } from "../lib/presets";
 import { isTextInputTarget, shouldBlockShortcut } from "../lib/shortcuts";
 import { proxyImageUrl } from "../lib/tauri";
@@ -16,10 +18,23 @@ describe("shared Chinese tag dictionary", () => {
     const suggestions = suggestTags("赛博");
     expect(suggestions.some((s) => s.en === "cyberpunk")).toBe(true);
     expect(translateIfExact("极简")).toBe("minimalism");
+    expect(translateIfExact("绝区零")).toBe("zenless zone zero");
+    expect(translateIfExact("只狼")).toBe("sekiro");
+    expect(translateIfExact("鬼刀")).toBe("wlop");
+    expect(translateIfExact("胶片")).toBe("film photography");
     expect(translateIfExact("unknown-word")).toBeNull();
     expect(applySuggestion("dark 赛博", "cyberpunk")).toBe("dark cyberpunk");
     expect(applySuggestion("-动漫", "anime")).toBe("-anime");
     expect(applySuggestion("国风", "chinese style")).toBe('"chinese style"');
+  });
+
+  it("composes append/exclude tag queries and normalizes blocked terms", () => {
+    expect(composeTagQuery("landscape", "anime", "replace")).toBe("anime");
+    expect(composeTagQuery("landscape", "dark sky", "append")).toBe('landscape +"dark sky"');
+    expect(composeTagQuery("-anime landscape", "anime", "append")).toBe("landscape +anime");
+    expect(composeTagQuery("landscape", "ai art", "exclude")).toBe('landscape -"ai art"');
+    expect(normalizeBlockedTerm('  -"gore" ')).toBe("gore");
+    expect(normalizeBlockedTerm("+@User")).toBe("@User");
   });
 });
 

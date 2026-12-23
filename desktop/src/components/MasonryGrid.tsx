@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   BookmarkCheck,
@@ -382,7 +382,7 @@ interface WallpaperCardProps {
   onHoverLeave?: () => void;
 }
 
-function WallpaperCard({
+const WallpaperCard = memo(function WallpaperCard({
   wp,
   settings,
   isBookmarked,
@@ -489,4 +489,4 @@ function WallpaperCard({
       )}
     </article>
   );
-}
+});

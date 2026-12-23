@@ -68,6 +68,19 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <receiver
+            android:name=".widget.NextWallpaperWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_next_wallpaper_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.wallpure.app.action.WIDGET_NEXT_WALLPAPER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_next_wallpaper_info" />
+        </receiver>
+
     </application>
 
 </manifest>

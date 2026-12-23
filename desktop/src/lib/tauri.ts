@@ -6,12 +6,15 @@ import type {
   ConnectivityResult,
   DownloadRecord,
   DownloadResult,
+  FilterPreset,
   FollowedUser,
   MonitorInfo,
+  ReleaseUpdateInfo,
   SearchFilter,
   SearchResponseDto,
   UserSettingsDto,
   WallpaperDto,
+  WebDavSyncResult,
 } from "../types";
 
 export function proxyImageUrl(url: string): string {
@@ -108,4 +111,22 @@ export const api = {
     invoke<FollowedUser[]>("remove_followed_user", { username }),
 
   triggerAutoWallpaperNow: () => invoke<string>("trigger_auto_wallpaper_now"),
+
+  getFilterPresets: () => invoke<FilterPreset[]>("get_filter_presets"),
+
+  saveFilterPreset: (name: string, filter: SearchFilter) =>
+    invoke<FilterPreset[]>("save_filter_preset", { name, filter }),
+
+  deleteFilterPreset: (id: string) =>
+    invoke<FilterPreset[]>("delete_filter_preset", { id }),
+
+  checkLatestRelease: () => invoke<ReleaseUpdateInfo>("check_latest_release"),
+
+  webdavTest: () => invoke<string>("webdav_test"),
+
+  webdavPush: () => invoke<WebDavSyncResult>("webdav_push"),
+
+  webdavPullMerge: () => invoke<WebDavSyncResult>("webdav_pull_merge"),
+
+  webdavSync: () => invoke<WebDavSyncResult>("webdav_sync"),
 };

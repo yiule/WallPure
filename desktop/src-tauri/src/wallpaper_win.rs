@@ -6,8 +6,10 @@ mod imp {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::process::Command;
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
     use windows::core::{PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{BOOL, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, RECT};
+    use windows::Win32::Foundation::{BOOL, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE,
         DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -27,13 +29,104 @@ mod imp {
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
         HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
     };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    };
     use windows::Win32::UI::Shell::{
         DesktopWallpaper, IDesktopWallpaper, DESKTOP_WALLPAPER_POSITION, DROPFILES, DWPOS_CENTER,
         DWPOS_FILL, DWPOS_FIT, DWPOS_SPAN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER,
+        GetMessageW, PeekMessageW, PostThreadMessageW, SystemParametersInfoW, MSG, PM_NOREMOVE,
+        SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER, WM_APP, WM_HOTKEY, WM_QUIT,
     };
+
+    const HOTKEY_ID: i32 = 1;
+    const VK_N: u32 = 0x4E;
+    const WM_APP_SET_HOTKEY: u32 = WM_APP + 1;
+
+    pub struct GlobalHotkeyManager {
+        thread_id: u32,
+    }
+
+    impl GlobalHotkeyManager {
+        pub fn start(initial_enabled: bool, on_trigger: Arc<dyn Fn() + Send + Sync>) -> Self {
+            let (tx, rx) = mpsc::sync_channel::<u32>(1);
+
+            std::thread::spawn(move || unsafe {
+                let mut msg = MSG::default();
+                // Ensure the thread message queue exists before returning thread_id
+                let _ = PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_NOREMOVE);
+                let tid = GetCurrentThreadId();
+                let mut registered = false;
+
+                if initial_enabled {
+                    registered = RegisterHotKey(
+                        HWND::default(),
+                        HOTKEY_ID,
+                        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                        VK_N,
+                    )
+                    .is_ok();
+                }
+                let _ = tx.send(tid);
+
+                let mut last_fire = Instant::now() - Duration::from_secs(10);
+                while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                    if msg.message == WM_HOTKEY && msg.wParam.0 == HOTKEY_ID as usize {
+                        if last_fire.elapsed() >= Duration::from_secs(2) {
+                            last_fire = Instant::now();
+                            on_trigger();
+                        }
+                    } else if msg.message == WM_APP_SET_HOTKEY {
+                        let want = msg.wParam.0 != 0;
+                        if want && !registered {
+                            registered = RegisterHotKey(
+                                HWND::default(),
+                                HOTKEY_ID,
+                                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                                VK_N,
+                            )
+                            .is_ok();
+                        } else if !want && registered {
+                            let _ = UnregisterHotKey(HWND::default(), HOTKEY_ID);
+                            registered = false;
+                        }
+                    }
+                }
+                if registered {
+                    let _ = UnregisterHotKey(HWND::default(), HOTKEY_ID);
+                }
+            });
+
+            let thread_id = rx.recv().unwrap_or(0);
+            Self { thread_id }
+        }
+
+        pub fn set_enabled(&self, enabled: bool) {
+            if self.thread_id != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(
+                        self.thread_id,
+                        WM_APP_SET_HOTKEY,
+                        WPARAM(if enabled { 1 } else { 0 }),
+                        LPARAM(0),
+                    );
+                }
+            }
+        }
+    }
+
+    impl Drop for GlobalHotkeyManager {
+        fn drop(&mut self) {
+            if self.thread_id != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
 
     const CF_HDROP_FORMAT: u32 = 15;
     const DWMWCP_ROUND: u32 = 2;
@@ -428,6 +521,14 @@ mod imp {
 #[cfg(not(target_os = "windows"))]
 mod imp {
     use super::MonitorInfo;
+    use std::sync::Arc;
+    pub struct GlobalHotkeyManager;
+    impl GlobalHotkeyManager {
+        pub fn start(_initial_enabled: bool, _on_trigger: Arc<dyn Fn() + Send + Sync>) -> Self {
+            Self
+        }
+        pub fn set_enabled(&self, _enabled: bool) {}
+    }
     pub fn configure_window_appearance(_hwnd_raw: isize, _dark: bool) {}
     pub fn copy_image_file_to_clipboard(_path: &str) -> Result<(), String> {
         Err("当前仅支持在 Windows 上复制图片文件".to_string())

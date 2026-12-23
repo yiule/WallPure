@@ -1,17 +1,20 @@
 use crate::api::WallhavenClient;
 use crate::models::{
     AppSettings, BookmarkEntry, CollectionDto, ConnectivityResult, DownloadRecord, DownloadResult,
-    FollowedUser, MonitorInfo, SearchFilter, SearchResponseDto, UserSettingsDto, WallpaperDto,
+    FilterPreset, FollowedUser, MonitorAutoRule, MonitorInfo, ReleaseUpdateInfo, SearchFilter,
+    SearchResponseDto, UserSettingsDto, WallpaperDto, WebDavSyncResult,
 };
 use crate::storage::{now_millis, AppStorage};
 use crate::wallpaper_win;
 use rand::seq::SliceRandom;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 use tauri::State;
 
 pub struct AppState {
     pub storage: Arc<AppStorage>,
     pub client: Arc<WallhavenClient>,
+    pub hotkey: Arc<OnceLock<wallpaper_win::GlobalHotkeyManager>>,
 }
 
 #[tauri::command]
@@ -170,7 +173,42 @@ pub fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Resul
     if prev.launchAtStartup != settings.launchAtStartup {
         let _ = wallpaper_win::set_autostart(settings.launchAtStartup);
     }
+    if prev.globalNextWallpaperHotkey != settings.globalNextWallpaperHotkey {
+        if let Some(hk) = state.hotkey.get() {
+            hk.set_enabled(settings.globalNextWallpaperHotkey);
+        }
+    }
     state.storage.save_settings(settings)
+}
+
+#[tauri::command]
+pub fn get_filter_presets(state: State<'_, AppState>) -> Vec<FilterPreset> {
+    state.storage.get_filter_presets()
+}
+
+#[tauri::command]
+pub fn save_filter_preset(
+    state: State<'_, AppState>,
+    name: String,
+    filter: SearchFilter,
+) -> Result<Vec<FilterPreset>, String> {
+    state.storage.save_filter_preset(&name, filter)
+}
+
+#[tauri::command]
+pub fn delete_filter_preset(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<FilterPreset>, String> {
+    state.storage.delete_filter_preset(&id)
+}
+
+#[tauri::command]
+pub async fn check_latest_release(
+    state: State<'_, AppState>,
+) -> Result<ReleaseUpdateInfo, String> {
+    let settings = state.storage.get_settings();
+    state.client.check_latest_release(&settings).await
 }
 
 #[tauri::command]
@@ -333,43 +371,101 @@ pub fn remove_followed_user(
     state.storage.remove_followed_user(&username)
 }
 
-pub async fn run_auto_wallpaper_once(
+pub fn resolve_monitor_ratio(width: u32, height: u32, ratio_mode: &str) -> Vec<String> {
+    match ratio_mode {
+        "landscape" => vec!["landscape".to_string()],
+        "portrait" => vec!["portrait".to_string()],
+        "any" => Vec::new(),
+        _ => {
+            if height > width {
+                vec!["portrait".to_string()]
+            } else {
+                vec!["landscape".to_string()]
+            }
+        }
+    }
+}
+
+pub fn pick_bookmark_for_ratio(
+    list: &[BookmarkEntry],
+    ratios: &[String],
+    used_ids: &HashSet<String>,
+) -> Option<WallpaperDto> {
+    let available: Vec<&BookmarkEntry> = list
+        .iter()
+        .filter(|b| !used_ids.contains(&b.wallpaper.id))
+        .collect();
+    if available.is_empty() {
+        return None;
+    }
+    let want_portrait = ratios.iter().any(|r| r == "portrait");
+    let want_landscape = ratios.iter().any(|r| r == "landscape");
+    let matched: Vec<&BookmarkEntry> = if want_portrait || want_landscape {
+        available
+            .iter()
+            .copied()
+            .filter(|b| {
+                let w = b.wallpaper.dimension_x;
+                let h = b.wallpaper.dimension_y;
+                if w == 0 || h == 0 {
+                    return false;
+                }
+                if want_portrait {
+                    h > w
+                } else {
+                    w >= h
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let pool = if matched.is_empty() { &available } else { &matched };
+    let mut rng = rand::thread_rng();
+    pool.choose(&mut rng).map(|b| b.wallpaper.clone())
+}
+
+async fn pick_candidate_for_rule(
     storage: &AppStorage,
     client: &WallhavenClient,
-) -> Result<String, String> {
-    let settings = storage.get_settings();
-    let candidate = match settings.autoWallpaperSource.as_str() {
+    settings: &AppSettings,
+    source: &str,
+    query: &str,
+    ratios: &[String],
+    used_ids: &HashSet<String>,
+) -> Result<Option<WallpaperDto>, String> {
+    match source {
         "bookmarks" => {
             let list = storage.get_bookmarks();
-            let mut rng = rand::thread_rng();
-            list.choose(&mut rng).map(|b| b.wallpaper.clone())
+            Ok(pick_bookmark_for_ratio(&list, ratios, used_ids))
         }
         "custom" => {
             let filter = SearchFilter {
-                query: settings.autoWallpaperQuery.clone(),
+                query: query.to_string(),
+                general: true,
+                anime: true,
+                people: true,
+                sfw: true,
+                sketchy: false,
+                nsfw: false,
                 sorting: "random".to_string(),
+                order: "desc".to_string(),
+                topRange: "1M".to_string(),
+                colorHex: None,
                 aiArtFilter: settings.aiArtFilterDefault,
-                ..SearchFilter {
-                    query: String::new(),
-                    general: true,
-                    anime: true,
-                    people: true,
-                    sfw: true,
-                    sketchy: false,
-                    nsfw: false,
-                    sorting: "random".to_string(),
-                    order: "desc".to_string(),
-                    topRange: "1M".to_string(),
-                    colorHex: None,
-                    aiArtFilter: false,
-                    atleast: String::new(),
-                    resolutions: String::new(),
-                    ratios: Vec::new(),
-                }
+                atleast: String::new(),
+                resolutions: String::new(),
+                ratios: ratios.to_vec(),
             };
-            let res = client.search(&settings, &filter, 1, None).await?;
+            let res = client.search(settings, &filter, 1, None).await?;
+            let available: Vec<WallpaperDto> = res
+                .data
+                .into_iter()
+                .filter(|w| !used_ids.contains(&w.id))
+                .collect();
             let mut rng = rand::thread_rng();
-            res.data.choose(&mut rng).cloned()
+            Ok(available.choose(&mut rng).cloned())
         }
         _ => {
             let filter = SearchFilter {
@@ -387,16 +483,118 @@ pub async fn run_auto_wallpaper_once(
                 aiArtFilter: settings.aiArtFilterDefault,
                 atleast: String::new(),
                 resolutions: String::new(),
-                ratios: Vec::new(),
+                ratios: ratios.to_vec(),
             };
-            let res = client.search(&settings, &filter, 1, None).await?;
+            let res = client.search(settings, &filter, 1, None).await?;
+            let available: Vec<WallpaperDto> = res
+                .data
+                .into_iter()
+                .filter(|w| !used_ids.contains(&w.id))
+                .collect();
             let mut rng = rand::thread_rng();
-            res.data.choose(&mut rng).cloned()
+            Ok(available.choose(&mut rng).cloned())
         }
-    };
+    }
+}
 
-    let wp = candidate.ok_or_else(|| "没有找到可用于自动更换的壁纸".to_string())?;
+pub async fn run_auto_wallpaper_once(
+    storage: &AppStorage,
+    client: &WallhavenClient,
+) -> Result<String, String> {
+    let settings = storage.get_settings();
     let dir = storage.resolve_download_dir(&settings);
+
+    if settings.autoWallpaperPerMonitor {
+        let monitors = wallpaper_win::list_monitors();
+        if !monitors.is_empty() {
+            let mut used_ids: HashSet<String> = HashSet::new();
+            let mut updated = 0usize;
+            let mut last_err: Option<String> = None;
+
+            for m in &monitors {
+                let rule = settings
+                    .autoWallpaperMonitorRules
+                    .iter()
+                    .find(|r| r.monitorId == m.id)
+                    .cloned()
+                    .unwrap_or_else(|| MonitorAutoRule {
+                        monitorId: m.id.clone(),
+                        enabled: true,
+                        source: settings.autoWallpaperSource.clone(),
+                        query: settings.autoWallpaperQuery.clone(),
+                        ratioMode: "auto".to_string(),
+                        fitMode: settings.autoWallpaperFitMode.clone(),
+                    });
+                if !rule.enabled {
+                    continue;
+                }
+                let ratios = resolve_monitor_ratio(m.width, m.height, &rule.ratioMode);
+                match pick_candidate_for_rule(
+                    storage,
+                    client,
+                    &settings,
+                    &rule.source,
+                    &rule.query,
+                    &ratios,
+                    &used_ids,
+                )
+                .await
+                {
+                    Ok(Some(wp)) => {
+                        used_ids.insert(wp.id.clone());
+                        match client.download_to_dir(&settings, &wp, &dir).await {
+                            Ok((path, file_name, _)) => {
+                                let path_str = path.to_string_lossy().to_string();
+                                if let Err(e) = wallpaper_win::apply_wallpaper(
+                                    &path_str,
+                                    Some(&m.id),
+                                    &rule.fitMode,
+                                ) {
+                                    last_err = Some(e);
+                                } else {
+                                    let _ = storage.record_download(DownloadRecord {
+                                        id: wp.id,
+                                        path: path_str,
+                                        fileName: file_name,
+                                        resolution: wp.resolution,
+                                        thumbUrl: if !wp.thumbs.original.is_empty() {
+                                            wp.thumbs.original
+                                        } else {
+                                            wp.thumbs.large
+                                        },
+                                        downloadedAt: now_millis(),
+                                    });
+                                    updated += 1;
+                                }
+                            }
+                            Err(e) => last_err = Some(e),
+                        }
+                    }
+                    Ok(None) => last_err = Some("没有找到可用于该屏幕的壁纸".to_string()),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+
+            if updated > 0 {
+                return Ok(format!("已更新 {updated} 块屏幕壁纸"));
+            }
+            return Err(last_err.unwrap_or_else(|| "没有启用的显示器规则".to_string()));
+        }
+    }
+
+    let empty_used = HashSet::new();
+    let wp = pick_candidate_for_rule(
+        storage,
+        client,
+        &settings,
+        &settings.autoWallpaperSource,
+        &settings.autoWallpaperQuery,
+        &[],
+        &empty_used,
+    )
+    .await?
+    .ok_or_else(|| "没有找到可用于自动更换的壁纸".to_string())?;
+
     let (path, file_name, _) = client.download_to_dir(&settings, &wp, &dir).await?;
     let path_str = path.to_string_lossy().to_string();
     wallpaper_win::apply_wallpaper(
@@ -422,6 +620,87 @@ pub async fn run_auto_wallpaper_once(
 #[tauri::command]
 pub async fn trigger_auto_wallpaper_now(state: State<'_, AppState>) -> Result<String, String> {
     run_auto_wallpaper_once(&state.storage, &state.client).await
+}
+
+#[tauri::command]
+pub async fn webdav_test(state: State<'_, AppState>) -> Result<String, String> {
+    let settings = state.storage.get_settings();
+    state.client.webdav_test(&settings).await
+}
+
+#[tauri::command]
+pub async fn webdav_push(state: State<'_, AppState>) -> Result<WebDavSyncResult, String> {
+    let settings = state.storage.get_settings();
+    let bundle = state.storage.export_sync_bundle();
+    state.client.webdav_upload_bundle(&settings, &bundle).await?;
+    Ok(WebDavSyncResult {
+        addedBookmarks: 0,
+        addedPresets: 0,
+        addedBlocked: 0,
+        totalBookmarks: bundle.bookmarks.len(),
+        totalPresets: bundle.presets.len(),
+        totalBlocked: bundle.blockedTerms.len(),
+        message: format!(
+            "已上传至云端（书签 {} · 预设 {} · 屏蔽词 {}）",
+            bundle.bookmarks.len(),
+            bundle.presets.len(),
+            bundle.blockedTerms.len()
+        ),
+    })
+}
+
+#[tauri::command]
+pub async fn webdav_pull_merge(state: State<'_, AppState>) -> Result<WebDavSyncResult, String> {
+    let settings = state.storage.get_settings();
+    let remote = state.client.webdav_download_bundle(&settings).await?;
+    let Some(bundle) = remote else {
+        let local = state.storage.export_sync_bundle();
+        return Ok(WebDavSyncResult {
+            addedBookmarks: 0,
+            addedPresets: 0,
+            addedBlocked: 0,
+            totalBookmarks: local.bookmarks.len(),
+            totalPresets: local.presets.len(),
+            totalBlocked: local.blockedTerms.len(),
+            message: "云端尚无备份文件".to_string(),
+        });
+    };
+    let (added_bm, added_pr, added_bl) = state.storage.merge_sync_bundle(bundle)?;
+    let total = state.storage.export_sync_bundle();
+    Ok(WebDavSyncResult {
+        addedBookmarks: added_bm,
+        addedPresets: added_pr,
+        addedBlocked: added_bl,
+        totalBookmarks: total.bookmarks.len(),
+        totalPresets: total.presets.len(),
+        totalBlocked: total.blockedTerms.len(),
+        message: format!(
+            "已拉取并合并（新增书签 {added_bm} · 预设 {added_pr} · 屏蔽词 {added_bl}）"
+        ),
+    })
+}
+
+#[tauri::command]
+pub async fn webdav_sync(state: State<'_, AppState>) -> Result<WebDavSyncResult, String> {
+    let settings = state.storage.get_settings();
+    let remote = state.client.webdav_download_bundle(&settings).await?;
+    let (added_bm, added_pr, added_bl) = match remote {
+        Some(bundle) => state.storage.merge_sync_bundle(bundle)?,
+        None => (0, 0, 0),
+    };
+    let merged = state.storage.export_sync_bundle();
+    state.client.webdav_upload_bundle(&settings, &merged).await?;
+    Ok(WebDavSyncResult {
+        addedBookmarks: added_bm,
+        addedPresets: added_pr,
+        addedBlocked: added_bl,
+        totalBookmarks: merged.bookmarks.len(),
+        totalPresets: merged.presets.len(),
+        totalBlocked: merged.blockedTerms.len(),
+        message: format!(
+            "双向同步完成（合并新增：书签 {added_bm} · 预设 {added_pr} · 屏蔽词 {added_bl}）"
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -572,5 +851,191 @@ mod tests {
         assert_eq!(parsed[0].wallpaper.id, "roundtrip_id_1");
         let _ = std::fs::remove_file(&temp_path);
         let _ = storage;
+    }
+
+    #[test]
+    fn merge_blocked_terms_formats_and_deduplicates() {
+        use crate::models::merge_blocked_terms;
+        let blocked = vec![
+            "gore".to_string(),
+            "\"ai art\"".to_string(),
+            "@SpamUser".to_string(),
+            "-GORE".to_string(),
+            "  ".to_string(),
+        ];
+        assert_eq!(
+            merge_blocked_terms("landscape", &blocked),
+            "landscape -gore -\"ai art\" -@SpamUser"
+        );
+        assert_eq!(
+            merge_blocked_terms("-gore nature", &blocked),
+            "-gore nature -\"ai art\" -@SpamUser"
+        );
+    }
+
+    #[test]
+    fn semver_comparison_detects_newer_releases() {
+        assert!(WallhavenClient::is_newer_version("1.0.2", "v1.0.3"));
+        assert!(WallhavenClient::is_newer_version("1.0.2", "1.1.0"));
+        assert!(WallhavenClient::is_newer_version("1.0.2", "2.0.0-beta.1"));
+        assert!(!WallhavenClient::is_newer_version("1.0.2", "v1.0.2"));
+        assert!(!WallhavenClient::is_newer_version("1.1.0", "1.0.9"));
+    }
+
+    #[test]
+    fn webdav_url_resolution_handles_dirs_files_and_rejects_bad_schemes() {
+        assert_eq!(
+            WallhavenClient::resolve_webdav_file_url("https://dav.jianguoyun.com/dav/WallPure").unwrap(),
+            "https://dav.jianguoyun.com/dav/WallPure/wallpure-sync.json"
+        );
+        assert_eq!(
+            WallhavenClient::resolve_webdav_file_url("https://dav.example.com/backup.json").unwrap(),
+            "https://dav.example.com/backup.json"
+        );
+        assert!(WallhavenClient::resolve_webdav_file_url("file:///C:/temp").is_err());
+        assert!(WallhavenClient::resolve_webdav_file_url("  ").is_err());
+    }
+
+    #[test]
+    fn monitor_ratio_resolution_and_bookmark_orientation_matching() {
+        assert_eq!(resolve_monitor_ratio(2560, 1440, "auto"), vec!["landscape"]);
+        assert_eq!(resolve_monitor_ratio(1080, 1920, "auto"), vec!["portrait"]);
+        assert!(resolve_monitor_ratio(1080, 1920, "any").is_empty());
+
+        let list = vec![
+            BookmarkEntry {
+                wallpaper: WallpaperDto {
+                    id: "land1".to_string(),
+                    dimension_x: 3840,
+                    dimension_y: 2160,
+                    ..Default::default()
+                },
+                folder: "默认".to_string(),
+                addedAt: 1,
+            },
+            BookmarkEntry {
+                wallpaper: WallpaperDto {
+                    id: "port1".to_string(),
+                    dimension_x: 1440,
+                    dimension_y: 2560,
+                    ..Default::default()
+                },
+                folder: "默认".to_string(),
+                addedAt: 2,
+            },
+        ];
+        let mut used = HashSet::new();
+        let picked_port = pick_bookmark_for_ratio(&list, &["portrait".to_string()], &used).unwrap();
+        assert_eq!(picked_port.id, "port1");
+        used.insert(picked_port.id);
+        let picked_land = pick_bookmark_for_ratio(&list, &["landscape".to_string()], &used).unwrap();
+        assert_eq!(picked_land.id, "land1");
+    }
+
+    #[test]
+    fn sync_bundle_merge_deduplicates_bookmarks_presets_and_blocked_terms() {
+        use crate::models::SyncBundle;
+        use crate::storage::merge_sync_collections;
+
+        let mut local_bm = vec![BookmarkEntry {
+            wallpaper: WallpaperDto { id: "a".to_string(), ..Default::default() },
+            folder: "默认".to_string(),
+            addedAt: 10,
+        }];
+        let mut local_pr = vec![FilterPreset {
+            id: "p1".to_string(),
+            name: "4K".to_string(),
+            filter: SearchFilter {
+                query: "old".to_string(),
+                general: true,
+                anime: true,
+                people: true,
+                sfw: true,
+                sketchy: false,
+                nsfw: false,
+                sorting: "toplist".to_string(),
+                order: "desc".to_string(),
+                topRange: "1M".to_string(),
+                colorHex: None,
+                aiArtFilter: false,
+                atleast: String::new(),
+                resolutions: String::new(),
+                ratios: Vec::new(),
+            },
+            createdAt: 100,
+        }];
+        let mut local_bl = vec!["gore".to_string()];
+
+        let incoming = SyncBundle {
+            schemaVersion: 1,
+            updatedAt: 200,
+            bookmarks: vec![
+                BookmarkEntry {
+                    wallpaper: WallpaperDto { id: "a".to_string(), ..Default::default() },
+                    folder: "默认".to_string(),
+                    addedAt: 10,
+                },
+                BookmarkEntry {
+                    wallpaper: WallpaperDto { id: "b".to_string(), ..Default::default() },
+                    folder: "默认".to_string(),
+                    addedAt: 20,
+                },
+            ],
+            presets: vec![
+                FilterPreset {
+                    id: "p1r".to_string(),
+                    name: "4k".to_string(),
+                    filter: SearchFilter {
+                        query: "new".to_string(),
+                        general: true,
+                        anime: true,
+                        people: true,
+                        sfw: true,
+                        sketchy: false,
+                        nsfw: false,
+                        sorting: "toplist".to_string(),
+                        order: "desc".to_string(),
+                        topRange: "1M".to_string(),
+                        colorHex: None,
+                        aiArtFilter: false,
+                        atleast: String::new(),
+                        resolutions: String::new(),
+                        ratios: Vec::new(),
+                    },
+                    createdAt: 200,
+                },
+                FilterPreset {
+                    id: "p2".to_string(),
+                    name: "Anime".to_string(),
+                    filter: SearchFilter {
+                        query: "anime".to_string(),
+                        general: false,
+                        anime: true,
+                        people: false,
+                        sfw: true,
+                        sketchy: false,
+                        nsfw: false,
+                        sorting: "toplist".to_string(),
+                        order: "desc".to_string(),
+                        topRange: "1M".to_string(),
+                        colorHex: None,
+                        aiArtFilter: true,
+                        atleast: String::new(),
+                        resolutions: String::new(),
+                        ratios: Vec::new(),
+                    },
+                    createdAt: 150,
+                },
+            ],
+            blockedTerms: vec!["-GORE".to_string(), "@spam".to_string()],
+        };
+
+        let (ab, ap, abl) =
+            merge_sync_collections(&mut local_bm, &mut local_pr, &mut local_bl, incoming);
+        assert_eq!((ab, ap, abl), (1, 2, 1));
+        assert_eq!(local_bm.len(), 2);
+        assert_eq!(local_pr.len(), 2);
+        assert_eq!(local_pr[0].filter.query, "new");
+        assert_eq!(local_bl, vec!["gore".to_string(), "@spam".to_string()]);
     }
 }

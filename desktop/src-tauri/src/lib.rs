@@ -6,7 +6,7 @@ mod wallpaper_win;
 
 use api::WallhavenClient;
 use commands::AppState;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use storage::AppStorage;
 use tauri::{
@@ -36,6 +36,11 @@ pub fn run() {
 
     let scheduler_storage = storage.clone();
     let scheduler_client = client.clone();
+
+    let hotkey_storage = storage.clone();
+    let hotkey_client = client.clone();
+    let hotkey: Arc<OnceLock<wallpaper_win::GlobalHotkeyManager>> = Arc::new(OnceLock::new());
+    let setup_hotkey = hotkey.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -86,8 +91,22 @@ pub fn run() {
         .manage(AppState {
             storage: storage.clone(),
             client: client.clone(),
+            hotkey: hotkey.clone(),
         })
         .setup(move |app| {
+            // Start global hotkey only inside main instance setup (after single-instance check)
+            let initial_hotkey = storage.get_settings().globalNextWallpaperHotkey;
+            let _ = setup_hotkey.set(wallpaper_win::GlobalHotkeyManager::start(
+                initial_hotkey,
+                Arc::new(move || {
+                    let s = hotkey_storage.clone();
+                    let c = hotkey_client.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = commands::run_auto_wallpaper_once(&s, &c).await;
+                    });
+                }),
+            ));
+
             // Apply DWM dark frame & Windows 11 rounded corners
             #[cfg(target_os = "windows")]
             if let Some(win) = app.get_webview_window("main") {
@@ -219,6 +238,14 @@ pub fn run() {
             commands::add_followed_user,
             commands::remove_followed_user,
             commands::trigger_auto_wallpaper_now,
+            commands::get_filter_presets,
+            commands::save_filter_preset,
+            commands::delete_filter_preset,
+            commands::check_latest_release,
+            commands::webdav_test,
+            commands::webdav_push,
+            commands::webdav_pull_merge,
+            commands::webdav_sync,
         ])
         .run(tauri::generate_context!())
         .expect("error while running WallPure desktop application");

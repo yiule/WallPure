@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, proxyImageUrl } from "./lib/tauri";
-import { countActiveFilters, defaultFilter } from "./lib/presets";
+import {
+  composeTagQuery,
+  countActiveFilters,
+  defaultFilter,
+  normalizeBlockedTerm,
+} from "./lib/presets";
 import { translateIfExact } from "./lib/tagDictionary";
 import { shouldBlockShortcut } from "./lib/shortcuts";
 import { TitleBar, type ActiveView } from "./components/TitleBar";
@@ -15,6 +20,7 @@ import type {
   AppSettings,
   BookmarkEntry,
   DownloadRecord,
+  FilterPreset,
   FitMode,
   FollowedUser,
   MonitorInfo,
@@ -48,6 +54,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoWallpaperMonitorId: null,
   autoWallpaperFitMode: "fill",
   autoWallpaperPaused: false,
+  blockedTerms: [],
+  globalNextWallpaperHotkey: true,
+  autoWallpaperPerMonitor: false,
+  autoWallpaperMonitorRules: [],
+  webdavUrl: "",
+  webdavUsername: "",
+  webdavPassword: "",
 };
 
 export function App() {
@@ -76,6 +89,7 @@ export function App() {
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const [followedUsers, setFollowedUsers] = useState<FollowedUser[]>([]);
+  const [presets, setPresets] = useState<FilterPreset[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const [lightboxState, setLightboxState] = useState<{
@@ -83,6 +97,15 @@ export function App() {
     index: number;
   } | null>(null);
   const [applyTarget, setApplyTarget] = useState<WallpaperDto | null>(null);
+  const [batchDownload, setBatchDownload] = useState<{
+    total: number;
+    done: number;
+    skipped: number;
+    failed: number;
+    currentName: string;
+    cancelling: boolean;
+  } | null>(null);
+  const batchCancelRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
   const fetchSeq = useRef(0);
@@ -234,8 +257,9 @@ export function App() {
       api.getDownloads(),
       api.getSearchHistory(),
       api.getFollowedUsers(),
+      api.getFilterPresets(),
     ])
-      .then(([s, defDir, mons, bms, dls, hist, users]) => {
+      .then(([s, defDir, mons, bms, dls, hist, users, savedPresets]) => {
         if (!active) return;
         setSettings(s);
         setDefaultDownloadDir(defDir);
@@ -244,6 +268,7 @@ export function App() {
         setDownloads(dls);
         setSearchHistory(hist);
         setFollowedUsers(users);
+        setPresets(savedPresets);
         setFilter(defaultFilter(s.aiArtFilterDefault));
         setReady(true);
       })
@@ -320,19 +345,95 @@ export function App() {
   const handleSaveSettings = useCallback(
     async (next: AppSettings) => {
       const apiKeyChanged = next.apiKey.trim() !== settings.apiKey.trim();
-      const saved = await api.saveSettings(next);
-      setSettings(saved);
-      if (apiKeyChanged) {
-        const nextFilter =
-          !saved.apiKey.trim() && filter.nsfw ? { ...filter, nsfw: false } : filter;
-        if (nextFilter !== filter) {
-          setFilter(nextFilter);
-        } else {
-          void loadExplorePage(1, nextFilter, null);
+      const blockedChanged =
+        next.blockedTerms.join("\0") !== settings.blockedTerms.join("\0");
+      try {
+        const saved = await api.saveSettings(next);
+        setSettings(saved);
+        if (apiKeyChanged || blockedChanged) {
+          const nextFilter =
+            !saved.apiKey.trim() && filter.nsfw ? { ...filter, nsfw: false } : filter;
+          if (nextFilter !== filter) {
+            setFilter(nextFilter);
+          } else {
+            void loadExplorePage(1, nextFilter, null);
+          }
         }
+      } catch (e) {
+        showToast(`保存设置失败：${String(e)}`);
       }
     },
-    [settings.apiKey, filter, loadExplorePage]
+    [settings.apiKey, settings.blockedTerms, filter, loadExplorePage, showToast]
+  );
+
+  const handleApplyPreset = useCallback(
+    (preset: FilterPreset) => {
+      handleViewChange("explore");
+      const merged: SearchFilter = {
+        ...defaultFilter(settings.aiArtFilterDefault),
+        ...preset.filter,
+        ratios: Array.isArray(preset.filter.ratios) ? preset.filter.ratios : [],
+        nsfw: Boolean(preset.filter.nsfw && hasApiKey),
+      };
+      setQueryInput(merged.query);
+      setFilter(merged);
+      showToast(`已套用预设：${preset.name}`);
+    },
+    [handleViewChange, settings.aiArtFilterDefault, hasApiKey, showToast]
+  );
+
+  const handleSavePreset = useCallback(
+    async (name: string) => {
+      try {
+        const next = await api.saveFilterPreset(name, filter);
+        setPresets(next);
+        showToast(`已保存预设：${name}`);
+      } catch (e) {
+        showToast(`保存预设失败：${String(e)}`);
+      }
+    },
+    [filter, showToast]
+  );
+
+  const handleDeletePreset = useCallback(
+    async (id: string) => {
+      try {
+        const next = await api.deleteFilterPreset(id);
+        setPresets(next);
+        showToast("已删除预设");
+      } catch (e) {
+        showToast(`删除预设失败：${String(e)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const handleBlockTerm = useCallback(
+    async (raw: string) => {
+      const clean = normalizeBlockedTerm(raw);
+      if (!clean) return;
+      if (settings.blockedTerms.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+        showToast(`「${clean}」已在屏蔽列表中`);
+        return;
+      }
+      await handleSaveSettings({
+        ...settings,
+        blockedTerms: [...settings.blockedTerms, clean],
+      });
+      showToast(`已全局屏蔽：${clean}`);
+    },
+    [settings, handleSaveSettings, showToast]
+  );
+
+  const handleRemoveBlockedTerm = useCallback(
+    async (term: string) => {
+      await handleSaveSettings({
+        ...settings,
+        blockedTerms: settings.blockedTerms.filter((t) => t !== term),
+      });
+      showToast(`已取消屏蔽：${term}`);
+    },
+    [settings, handleSaveSettings, showToast]
   );
 
   const handleSubmitSearch = useCallback(
@@ -340,18 +441,33 @@ export function App() {
       const input = (raw ?? queryInput).trim();
       const translated = translateIfExact(input);
       const effective = translated ?? input;
+      const hasPositiveTerm = effective
+        .split(/\s+/)
+        .some((tok) => tok.length > 0 && !tok.startsWith("-"));
       setQueryInput(effective);
-      setView("explore");
+      handleViewChange("explore");
       setFilter((prev) => ({
         ...prev,
         query: effective,
-        sorting: effective ? "relevance" : prev.sorting === "relevance" ? "toplist" : prev.sorting,
+        sorting: hasPositiveTerm
+          ? "relevance"
+          : !effective && prev.sorting === "relevance"
+            ? "toplist"
+            : prev.sorting,
       }));
       if (effective) {
         void api.addSearchHistory(effective).then(setSearchHistory);
       }
     },
-    [queryInput]
+    [queryInput, handleViewChange]
+  );
+
+  const handleSearchTagWithMode = useCallback(
+    (tag: string, mode: "replace" | "append" | "exclude" = "replace") => {
+      const nextQuery = composeTagQuery(filter.query, tag, mode);
+      handleSubmitSearch(nextQuery);
+    },
+    [filter.query, handleSubmitSearch]
   );
 
   const handleToggleBookmark = useCallback(
@@ -438,19 +554,62 @@ export function App() {
     const selected = items.filter((w) => selectedIds.has(w.id));
     setSelectedIds(new Set());
     if (selected.length === 0) return;
-    showToast(`开始批量下载 ${selected.length} 张壁纸…`);
+
+    batchCancelRef.current = false;
+    let cursor = 0;
+    let done = 0;
     let ok = 0;
-    for (const wp of selected) {
-      try {
-        await api.downloadWallpaper(wp);
-        ok++;
-      } catch {
-        // continue remaining downloads
+    let skipped = 0;
+    let failed = 0;
+
+    setBatchDownload({
+      total: selected.length,
+      done: 0,
+      skipped: 0,
+      failed: 0,
+      currentName: selected[0].id,
+      cancelling: false,
+    });
+
+    const concurrency = Math.min(2, selected.length);
+    const worker = async () => {
+      while (!batchCancelRef.current) {
+        const idx = cursor++;
+        if (idx >= selected.length) break;
+        const wp = selected[idx];
+        setBatchDownload((prev) => (prev ? { ...prev, currentName: wp.id } : null));
+        try {
+          const res = await api.downloadWallpaper(wp);
+          if (res.skipped) skipped++;
+          else ok++;
+        } catch {
+          failed++;
+        }
+        done++;
+        setBatchDownload((prev) => (prev ? { ...prev, done, skipped, failed } : null));
       }
-    }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
     await refreshDownloads();
-    showToast(`批量下载完成：${ok} / ${selected.length}`);
+    setBatchDownload(null);
+    if (batchCancelRef.current) {
+      showToast(`批量下载已取消：成功 ${ok} · 跳过 ${skipped} · 失败 ${failed}`);
+    } else {
+      showToast(`批量下载完成：成功 ${ok} · 跳过 ${skipped}${failed > 0 ? ` · 失败 ${failed}` : ""}`);
+    }
   }, [items, selectedIds, refreshDownloads, showToast]);
+
+  const handleSyncComplete = useCallback(async () => {
+    const [s, bms, savedPresets] = await Promise.all([
+      api.getSettings(),
+      api.getBookmarks(),
+      api.getFilterPresets(),
+    ]);
+    setSettings(s);
+    setBookmarks(bms);
+    setPresets(savedPresets);
+  }, []);
 
   void proxyImageUrl;
 
@@ -505,12 +664,19 @@ export function App() {
               filter={filter}
               hasApiKey={hasApiKey}
               monitors={monitors}
+              presets={presets}
+              blockedTerms={settings.blockedTerms}
               onChange={setFilter}
               onReset={() => {
                 setQueryInput("");
                 setFilter(defaultFilter(settings.aiArtFilterDefault));
               }}
               onClose={() => setSidebarOpen(false)}
+              onApplyPreset={handleApplyPreset}
+              onSavePreset={(name) => void handleSavePreset(name)}
+              onDeletePreset={(id) => void handleDeletePreset(id)}
+              onAddBlockedTerm={(term) => void handleBlockTerm(term)}
+              onRemoveBlockedTerm={(term) => void handleRemoveBlockedTerm(term)}
             />
             <MasonryGrid
               items={items}
@@ -579,6 +745,7 @@ export function App() {
             monitors={monitors}
             onSave={handleSaveSettings}
             onToast={showToast}
+            onSyncComplete={handleSyncComplete}
           />
         )}
       </main>
@@ -597,7 +764,8 @@ export function App() {
           onDownload={handleDownload}
           onCopyImage={handleCopyImage}
           onOpenApply={(wp) => setApplyTarget(wp)}
-          onSearchTag={(q) => handleSubmitSearch(q)}
+          onSearchTag={handleSearchTagWithMode}
+          onBlockTerm={(term) => void handleBlockTerm(term)}
           onSearchColor={(hex) => {
             setView("explore");
             setFilter((prev) => ({ ...prev, colorHex: hex.replace(/^#/, ""), sorting: "toplist" }));
@@ -617,6 +785,41 @@ export function App() {
           onApply={(monitorId, fitMode) => handleApplyWallpaper(applyTarget, monitorId, fitMode)}
           onClose={() => setApplyTarget(null)}
         />
+      )}
+
+      {batchDownload && (
+        <div className="batch-progress-card" role="status" aria-live="polite">
+          <div className="batch-progress-head">
+            <strong>
+              批量下载 {batchDownload.done} / {batchDownload.total}
+            </strong>
+            <button
+              className="mini-link-btn"
+              disabled={batchDownload.cancelling}
+              onClick={() => {
+                batchCancelRef.current = true;
+                setBatchDownload((prev) => (prev ? { ...prev, cancelling: true } : null));
+              }}
+            >
+              {batchDownload.cancelling ? "正在取消…" : "取消"}
+            </button>
+          </div>
+          <div className="batch-progress-track">
+            <div
+              className="batch-progress-fill"
+              style={{
+                width: `${Math.min(100, (batchDownload.done / Math.max(1, batchDownload.total)) * 100)}%`,
+              }}
+            />
+          </div>
+          <div className="batch-progress-meta muted tabular">
+            <span>当前：{batchDownload.currentName}</span>
+            <span>
+              跳过 {batchDownload.skipped}
+              {batchDownload.failed > 0 ? ` · 失败 ${batchDownload.failed}` : ""}
+            </span>
+          </div>
+        </div>
       )}
 
       {toast && <div className="toast">{toast}</div>}

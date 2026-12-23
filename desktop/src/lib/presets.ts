@@ -130,3 +130,57 @@ export function countActiveFilters(filter: SearchFilter): number {
 export function isLightSwatch(hex: string): boolean {
   return ["ffffff", "cccccc", "ffff00", "ffcc33", "cccc33"].includes(hex.toLowerCase());
 }
+
+export function normalizeBlockedTerm(raw: string): string {
+  let clean = raw.trim().replace(/^[+-]+/, "").trim();
+  if (clean.length >= 2 && clean.startsWith('"') && clean.endsWith('"')) {
+    clean = clean.slice(1, -1).trim();
+  }
+  return clean;
+}
+
+function splitQueryTokens(input: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (const ch of input) {
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+    } else if (/\s/.test(ch) && !inQuotes) {
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+export function composeTagQuery(
+  currentQuery: string,
+  tag: string,
+  mode: "replace" | "append" | "exclude"
+): string {
+  const clean = normalizeBlockedTerm(tag);
+  if (!clean) return currentQuery.trim();
+  const formatted = /\s/.test(clean) ? `"${clean}"` : clean;
+  if (mode === "replace") return formatted;
+
+  const baseTokens = splitQueryTokens(currentQuery.trim());
+  const normalizedTarget = clean.toLowerCase();
+  const filtered = baseTokens.filter((tok) => {
+    const raw = normalizeBlockedTerm(tok).toLowerCase();
+    return raw !== normalizedTarget;
+  });
+
+  if (mode === "append") {
+    filtered.push(filtered.length === 0 ? formatted : `+${formatted}`);
+  } else {
+    filtered.push(`-${formatted}`);
+  }
+  return filtered.join(" ").trim();
+}

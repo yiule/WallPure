@@ -420,11 +420,22 @@ impl SearchFilter {
         }
     }
 
+    #[cfg(test)]
     pub fn to_query_pairs(&self, page: u32, has_api_key: bool, seed: Option<&str>) -> Vec<(String, String)> {
+        self.to_query_pairs_with_blocked(page, has_api_key, seed, &[])
+    }
+
+    pub fn to_query_pairs_with_blocked(
+        &self,
+        page: u32,
+        has_api_key: bool,
+        seed: Option<&str>,
+        blocked: &[String],
+    ) -> Vec<(String, String)> {
         let mut pairs = Vec::new();
-        let trimmed = self.query.trim();
-        if !trimmed.is_empty() {
-            pairs.push(("q".to_string(), trimmed.to_string()));
+        let merged = merge_blocked_terms(&self.query, blocked);
+        if !merged.is_empty() {
+            pairs.push(("q".to_string(), merged));
         }
         pairs.push(("categories".to_string(), self.categories_mask()));
         pairs.push(("purity".to_string(), self.purity_mask(has_api_key)));
@@ -458,6 +469,135 @@ impl SearchFilter {
         pairs.push(("page".to_string(), page.max(1).to_string()));
         pairs
     }
+}
+
+pub fn merge_blocked_terms(query: &str, blocked: &[String]) -> String {
+    let mut result = query.trim().to_string();
+    let mut existing_lower: Vec<String> = split_query_tokens(&result)
+        .into_iter()
+        .map(|t| t.to_lowercase())
+        .collect();
+
+    for raw in blocked {
+        let mut clean = raw.trim().trim_start_matches(['+', '-']).trim();
+        if clean.len() >= 2 && clean.starts_with('"') && clean.ends_with('"') {
+            clean = clean[1..clean.len() - 1].trim();
+        }
+        if clean.is_empty() {
+            continue;
+        }
+        let formatted = if clean.chars().any(char::is_whitespace) {
+            format!("-\"{clean}\"")
+        } else {
+            format!("-{clean}")
+        };
+        let lower_token = formatted.to_lowercase();
+        if existing_lower.iter().any(|t| t == &lower_token) {
+            continue;
+        }
+        if !result.is_empty() {
+            result.push(' ');
+        }
+        result.push_str(&formatted);
+        existing_lower.push(lower_token);
+    }
+    result
+}
+
+fn split_query_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in input.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilterPreset {
+    pub id: String,
+    pub name: String,
+    pub filter: SearchFilter,
+    #[serde(default)]
+    pub createdAt: i64,
+}
+
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseUpdateInfo {
+    pub currentVersion: String,
+    pub latestVersion: String,
+    pub hasUpdate: bool,
+    pub releaseUrl: String,
+    pub releaseNotes: String,
+    pub publishedAt: String,
+}
+
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonitorAutoRule {
+    pub monitorId: String,
+    #[serde(default = "bool_true")]
+    pub enabled: bool,
+    #[serde(default = "default_auto_source")]
+    pub source: String, // "toplist" | "bookmarks" | "custom"
+    #[serde(default)]
+    pub query: String,
+    #[serde(default = "default_ratio_mode")]
+    pub ratioMode: String, // "auto" | "landscape" | "portrait" | "any"
+    #[serde(default = "default_fit_mode")]
+    pub fitMode: String, // "fill" | "fit" | "center" | "span"
+}
+
+fn default_ratio_mode() -> String {
+    "auto".to_string()
+}
+
+fn default_sync_version() -> u32 {
+    1
+}
+
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncBundle {
+    #[serde(default = "default_sync_version")]
+    pub schemaVersion: u32,
+    #[serde(default)]
+    pub updatedAt: i64,
+    #[serde(default)]
+    pub bookmarks: Vec<BookmarkEntry>,
+    #[serde(default)]
+    pub presets: Vec<FilterPreset>,
+    #[serde(default)]
+    pub blockedTerms: Vec<String>,
+}
+
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebDavSyncResult {
+    pub addedBookmarks: usize,
+    pub addedPresets: usize,
+    pub addedBlocked: usize,
+    pub totalBookmarks: usize,
+    pub totalPresets: usize,
+    pub totalBlocked: usize,
+    pub message: String,
 }
 
 #[allow(non_snake_case)]
@@ -523,6 +663,20 @@ pub struct AppSettings {
     pub autoWallpaperFitMode: String, // "fill" | "fit" | "center" | "span"
     #[serde(default)]
     pub autoWallpaperPaused: bool,
+    #[serde(default)]
+    pub blockedTerms: Vec<String>,
+    #[serde(default = "bool_true")]
+    pub globalNextWallpaperHotkey: bool,
+    #[serde(default)]
+    pub autoWallpaperPerMonitor: bool,
+    #[serde(default)]
+    pub autoWallpaperMonitorRules: Vec<MonitorAutoRule>,
+    #[serde(default)]
+    pub webdavUrl: String,
+    #[serde(default)]
+    pub webdavUsername: String,
+    #[serde(default)]
+    pub webdavPassword: String,
 }
 
 fn default_theme() -> String {
@@ -579,6 +733,13 @@ impl Default for AppSettings {
             autoWallpaperMonitorId: None,
             autoWallpaperFitMode: default_fit_mode(),
             autoWallpaperPaused: false,
+            blockedTerms: Vec::new(),
+            globalNextWallpaperHotkey: true,
+            autoWallpaperPerMonitor: false,
+            autoWallpaperMonitorRules: Vec::new(),
+            webdavUrl: String::new(),
+            webdavUsername: String::new(),
+            webdavPassword: String::new(),
         }
     }
 }

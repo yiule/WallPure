@@ -4,9 +4,12 @@ import com.wallpure.app.data.local.AppSettings
 import com.wallpure.app.data.local.DohMode
 import com.wallpure.app.data.local.ProxyType
 import com.wallpure.app.data.local.SettingsRepository
+import com.wallpure.app.util.VersionComparator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -24,6 +27,15 @@ data class ConnectivityResult(
     val success: Boolean,
     val latencyMs: Long = 0L,
     val message: String
+)
+
+data class ReleaseUpdateInfo(
+    val currentVersion: String,
+    val latestVersion: String,
+    val hasUpdate: Boolean,
+    val releaseUrl: String,
+    val releaseNotes: String,
+    val publishedAt: String
 )
 
 private data class NetworkSignature(
@@ -182,6 +194,45 @@ class NetworkProvider(
             ConnectivityResult(false, latency, "连接失败：${e.localizedMessage ?: e.javaClass.simpleName}")
         }
     }
+
+    suspend fun checkLatestRelease(currentVersion: String): Result<ReleaseUpdateInfo> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url("https://api.github.com/repos/yiule/WallPure/releases/latest")
+                    .header("Accept", "application/vnd.github+json")
+                    .get()
+                    .build()
+                getOkHttpClient().newCall(request).execute().use { response ->
+                    if (response.code == 404) {
+                        error("仓库暂无已发布的 Release 版本")
+                    }
+                    if (!response.isSuccessful) {
+                        error("GitHub API 返回异常（HTTP ${response.code}）")
+                    }
+                    val body = response.body?.string().orEmpty()
+                    val obj = json.parseToJsonElement(body).jsonObject
+                    val tag = obj["tag_name"]?.jsonPrimitive?.content.orEmpty().trim()
+                    val latest = tag.trimStart('v', 'V')
+                    val rawUrl = obj["html_url"]?.jsonPrimitive?.content.orEmpty()
+                    val safeUrl = if (rawUrl.startsWith("https://github.com/")) {
+                        rawUrl
+                    } else {
+                        "https://github.com/yiule/WallPure/releases"
+                    }
+                    val notes = obj["body"]?.jsonPrimitive?.content.orEmpty()
+                    val publishedAt = obj["published_at"]?.jsonPrimitive?.content.orEmpty()
+                    ReleaseUpdateInfo(
+                        currentVersion = currentVersion,
+                        latestVersion = latest.ifBlank { tag },
+                        hasUpdate = latest.isNotBlank() && VersionComparator.isNewer(currentVersion, latest),
+                        releaseUrl = safeUrl,
+                        releaseNotes = notes,
+                        publishedAt = publishedAt
+                    )
+                }
+            }
+        }
 
     companion object {
         const val BASE_URL = "https://wallhaven.cc/api/v1/"

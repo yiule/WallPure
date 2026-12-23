@@ -2,11 +2,15 @@ package com.wallpure.app.ui.detail
 
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,8 +79,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -193,6 +200,18 @@ fun DetailScreen(
     var slideshowPlaying by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(-1f) }
     var isApplying by remember { mutableStateOf(false) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var isDraggingDown by remember { mutableStateOf(false) }
+    var currentPageZoomed by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val dismissThresholdPx = remember(density) { with(density) { 130.dp.toPx() } }
+    val settledOffsetY by animateFloatAsState(
+        targetValue = dragOffsetY,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "detail_drag_y"
+    )
+    val activeDragY = if (isDraggingDown) dragOffsetY else settledOffsetY
+    val bgAlpha = (1f - activeDragY / 700f).coerceIn(0.32f, 1f)
 
     // Fetch full metadata lazily when current page settles
     LaunchedEffect(currentWallpaper.id) {
@@ -217,17 +236,53 @@ fun DetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Color.Black.copy(alpha = bgAlpha))
     ) {
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = activeDragY
+                    val s = (1f - activeDragY / 2600f).coerceIn(0.86f, 1f)
+                    scaleX = s
+                    scaleY = s
+                }
+                .pointerInput(currentPageZoomed) {
+                    if (currentPageZoomed) return@pointerInput
+                    detectVerticalDragGestures(
+                        onDragEnd = {
+                            if (dragOffsetY >= dismissThresholdPx) {
+                                onBack()
+                            } else {
+                                dragOffsetY = 0f
+                                isDraggingDown = false
+                            }
+                        },
+                        onDragCancel = {
+                            dragOffsetY = 0f
+                            isDraggingDown = false
+                        },
+                        onVerticalDrag = { _, dragAmount ->
+                            if (dragAmount > 0f || dragOffsetY > 0f) {
+                                dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
+                                isDraggingDown = dragOffsetY > 4f
+                            }
+                        }
+                    )
+                }
         ) { pageIndex ->
             val wp = wallpapers[pageIndex]
             val zoomableState = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 5f))
             val imageState = rememberZoomableImageState(zoomableState)
             val fullUrl = wp.path.ifBlank { wp.thumbs.original.ifBlank { wp.thumbs.large } }
+
+            LaunchedEffect(zoomableState.zoomFraction, pagerState.currentPage) {
+                if (pageIndex == pagerState.currentPage) {
+                    currentPageZoomed = (zoomableState.zoomFraction ?: 0f) > 0.02f
+                }
+            }
 
             Box(modifier = Modifier.fillMaxSize()) {
                 // Fast uncropped thumbnail placeholder matching the grid cache
@@ -264,7 +319,7 @@ fun DetailScreen(
 
         // Top overlay HUD
         AnimatedVisibility(
-            visible = showHud,
+            visible = showHud && !isDraggingDown,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
@@ -312,7 +367,7 @@ fun DetailScreen(
 
         // Bottom overlay HUD
         AnimatedVisibility(
-            visible = showHud,
+            visible = showHud && !isDraggingDown,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)

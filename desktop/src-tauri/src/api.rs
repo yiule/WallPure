@@ -1,6 +1,7 @@
 use crate::models::{
-    AppSettings, CollectionsResponseDto, ConnectivityResult, SearchFilter, SearchResponseDto,
-    UserSettingsResponseDto, WallpaperDetailResponseDto, WallpaperDto,
+    AppSettings, CollectionsResponseDto, ConnectivityResult, ReleaseUpdateInfo, SearchFilter,
+    SearchResponseDto, SyncBundle, UserSettingsResponseDto, WallpaperDetailResponseDto,
+    WallpaperDto,
 };
 use crate::storage::{evict_image_cache_if_needed, MAX_IMAGE_CACHE_BYTES};
 use crate::wallpaper_win;
@@ -48,7 +49,7 @@ impl WallhavenClient {
 
     fn build_http_client(&self, settings: &AppSettings) -> Result<(Client, String), String> {
         let mut builder = Client::builder()
-            .user_agent("WallPure-Desktop/1.0.1 (Windows)")
+            .user_agent(format!("WallPure-Desktop/{} (Windows)", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(45));
 
@@ -150,10 +151,251 @@ impl WallhavenClient {
         seed: Option<&str>,
     ) -> Result<SearchResponseDto, String> {
         let has_key = !settings.apiKey.trim().is_empty();
-        let pairs = filter.to_query_pairs(page, has_key, seed);
+        let pairs = filter.to_query_pairs_with_blocked(page, has_key, seed, &settings.blockedTerms);
         let url = format!("{BASE_URL}/search");
         let resp = self.get_with_retry(settings, &url, &pairs).await?;
         Self::parse_json(resp, "搜索结果").await
+    }
+
+    pub fn is_newer_version(current: &str, latest: &str) -> bool {
+        let parse = |raw: &str| -> Vec<u64> {
+            raw.trim()
+                .trim_start_matches(['v', 'V'])
+                .split('-')
+                .next()
+                .unwrap_or("")
+                .split('.')
+                .map(|part| part.trim().parse::<u64>().unwrap_or(0))
+                .collect()
+        };
+        let cur = parse(current);
+        let lat = parse(latest);
+        let max_len = cur.len().max(lat.len());
+        for i in 0..max_len {
+            let c = *cur.get(i).unwrap_or(&0);
+            let l = *lat.get(i).unwrap_or(&0);
+            if l != c {
+                return l > c;
+            }
+        }
+        false
+    }
+
+    pub async fn check_latest_release(
+        &self,
+        settings: &AppSettings,
+    ) -> Result<ReleaseUpdateInfo, String> {
+        let (client, _) = self.build_http_client(settings)?;
+        let resp = client
+            .get("https://api.github.com/repos/yiule/WallPure/releases/latest")
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| format!("检查更新失败: {e}"))?;
+        if resp.status().as_u16() == 404 {
+            return Err("仓库暂无已发布的 Release 版本".to_string());
+        }
+        if !resp.status().is_success() {
+            return Err(format!("GitHub API 返回异常（HTTP {}）", resp.status().as_u16()));
+        }
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("读取更新信息失败: {e}"))?;
+        let val: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("解析更新信息失败: {e}"))?;
+
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let tag = val
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let latest = tag.trim_start_matches(['v', 'V']).to_string();
+        let release_url = val
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .filter(|u| u.starts_with("https://github.com/"))
+            .unwrap_or("https://github.com/yiule/WallPure/releases")
+            .to_string();
+        let notes = val
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let published_at = val
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        Ok(ReleaseUpdateInfo {
+            hasUpdate: !latest.is_empty() && Self::is_newer_version(&current, &latest),
+            currentVersion: current,
+            latestVersion: if latest.is_empty() { tag } else { latest },
+            releaseUrl: release_url,
+            releaseNotes: notes,
+            publishedAt: published_at,
+        })
+    }
+
+    pub fn resolve_webdav_file_url(raw_url: &str) -> Result<String, String> {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() {
+            return Err("请先填写 WebDAV 地址".to_string());
+        }
+        let parsed = Url::parse(trimmed).map_err(|e| format!("WebDAV 地址无效: {e}"))?;
+        match parsed.scheme() {
+            "http" | "https" => {}
+            other => return Err(format!("不支持的协议 ({other})，请使用 http:// 或 https://")),
+        }
+        let path_lower = parsed.path().to_ascii_lowercase();
+        if path_lower.ends_with(".json") {
+            return Ok(parsed.to_string());
+        }
+        let mut base = parsed.to_string();
+        if !base.ends_with('/') {
+            base.push('/');
+        }
+        base.push_str("wallpure-sync.json");
+        Ok(base)
+    }
+
+    fn apply_basic_auth(req: reqwest::RequestBuilder, settings: &AppSettings) -> reqwest::RequestBuilder {
+        let user = settings.webdavUsername.trim();
+        if !user.is_empty() {
+            req.basic_auth(user, Some(settings.webdavPassword.as_str()))
+        } else {
+            req
+        }
+    }
+
+    fn parent_dir_url(file_url: &str) -> Option<String> {
+        let pos = file_url.rfind('/')?;
+        let dir = &file_url[..=pos];
+        if dir.starts_with("http://") || dir.starts_with("https://") {
+            Some(dir.to_string())
+        } else {
+            None
+        }
+    }
+
+    pub async fn webdav_test(&self, settings: &AppSettings) -> Result<String, String> {
+        let file_url = Self::resolve_webdav_file_url(&settings.webdavUrl)?;
+        let (client, _) = self.build_http_client(settings)?;
+
+        let dir_url = Self::parent_dir_url(&file_url).unwrap_or_else(|| file_url.clone());
+        let opts_method = reqwest::Method::from_bytes(b"OPTIONS").unwrap_or(reqwest::Method::GET);
+        let opts_res = Self::apply_basic_auth(client.request(opts_method, &dir_url), settings)
+            .send()
+            .await;
+
+        if let Ok(resp) = opts_res {
+            let code = resp.status().as_u16();
+            if code == 401 || code == 403 {
+                return Err(format!("WebDAV 鉴权失败（HTTP {code}），请检查用户名/应用密码"));
+            }
+            if (200..300).contains(&code) {
+                return Ok(format!("WebDAV 连接成功（HTTP {code}）"));
+            }
+        }
+
+        let resp = Self::apply_basic_auth(client.get(&file_url), settings)
+            .send()
+            .await
+            .map_err(|e| format!("连接 WebDAV 失败: {e}"))?;
+        let code = resp.status().as_u16();
+        match code {
+            200..=299 => Ok("WebDAV 连接成功（已找到云端备份文件）".to_string()),
+            404 => Ok("WebDAV 连接与鉴权成功（云端尚无备份文件，可直接同步上传）".to_string()),
+            401 | 403 => Err(format!("WebDAV 鉴权失败（HTTP {code}），请检查用户名/应用密码")),
+            _ => Err(format!("WebDAV 响应异常（HTTP {code}）")),
+        }
+    }
+
+    pub async fn webdav_upload_bundle(
+        &self,
+        settings: &AppSettings,
+        bundle: &SyncBundle,
+    ) -> Result<(), String> {
+        let file_url = Self::resolve_webdav_file_url(&settings.webdavUrl)?;
+        let (client, _) = self.build_http_client(settings)?;
+        let payload = serde_json::to_string_pretty(bundle).map_err(|e| e.to_string())?;
+
+        let resp = Self::apply_basic_auth(
+            client
+                .put(&file_url)
+                .header(reqwest::header::CONTENT_TYPE, "application/json; charset=utf-8")
+                .body(payload.clone()),
+            settings,
+        )
+        .send()
+        .await
+        .map_err(|e| format!("上传 WebDAV 失败: {e}"))?;
+
+        if resp.status().as_u16() == 409 {
+            if let Some(dir_url) = Self::parent_dir_url(&file_url) {
+                if let Ok(mkcol) = reqwest::Method::from_bytes(b"MKCOL") {
+                    let _ = Self::apply_basic_auth(client.request(mkcol, &dir_url), settings)
+                        .send()
+                        .await;
+                }
+            }
+            let retry = Self::apply_basic_auth(
+                client
+                    .put(&file_url)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json; charset=utf-8")
+                    .body(payload),
+                settings,
+            )
+            .send()
+            .await
+            .map_err(|e| format!("重试上传 WebDAV 失败: {e}"))?;
+            if !retry.status().is_success() {
+                return Err(format!("上传 WebDAV 失败（HTTP {}）", retry.status().as_u16()));
+            }
+            return Ok(());
+        }
+
+        let code = resp.status().as_u16();
+        if code == 401 || code == 403 {
+            return Err(format!("WebDAV 鉴权失败（HTTP {code}），请检查用户名/应用密码"));
+        }
+        if !resp.status().is_success() {
+            return Err(format!("上传 WebDAV 失败（HTTP {code}）"));
+        }
+        Ok(())
+    }
+
+    pub async fn webdav_download_bundle(
+        &self,
+        settings: &AppSettings,
+    ) -> Result<Option<SyncBundle>, String> {
+        let file_url = Self::resolve_webdav_file_url(&settings.webdavUrl)?;
+        let (client, _) = self.build_http_client(settings)?;
+
+        let resp = Self::apply_basic_auth(client.get(&file_url), settings)
+            .send()
+            .await
+            .map_err(|e| format!("拉取 WebDAV 失败: {e}"))?;
+        let code = resp.status().as_u16();
+        if code == 404 {
+            return Ok(None);
+        }
+        if code == 401 || code == 403 {
+            return Err(format!("WebDAV 鉴权失败（HTTP {code}），请检查用户名/应用密码"));
+        }
+        if !resp.status().is_success() {
+            return Err(format!("拉取 WebDAV 失败（HTTP {code}）"));
+        }
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("读取 WebDAV 备份失败: {e}"))?;
+        let bundle: SyncBundle =
+            serde_json::from_str(&body).map_err(|e| format!("解析 WebDAV 备份 JSON 失败: {e}"))?;
+        Ok(Some(bundle))
     }
 
     pub async fn get_detail(
